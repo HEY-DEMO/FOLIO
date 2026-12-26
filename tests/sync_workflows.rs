@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use git2::Repository;
 
-use notepad::app::sync::{SyncCoordinator, reconcile_pull_with_notes};
-use notepad::core::buffer::LineEnding;
-use notepad::core::note::{Note, NoteId};
-use notepad::storage::config_store::{AuthMode, SyncConfig};
-use notepad::storage::credentials::TokenStore;
-use notepad::storage::error::StorageError;
-use notepad::storage::file_io::{read_note, write_note};
-use notepad::storage::github_api::{DeviceCodePrompt, DeviceTokenPoll, GitHubClient, GitHubUser, RepoInfo};
+use folio::app::sync::{SyncCoordinator, reconcile_pull_with_notes};
+use folio::core::buffer::LineEnding;
+use folio::core::note::{Note, NoteId};
+use folio::storage::config_store::{AuthMode, SyncConfig};
+use folio::storage::credentials::TokenStore;
+use folio::storage::error::StorageError;
+use folio::storage::file_io::{read_note, write_note};
+use folio::storage::github_api::{DeviceCodePrompt, DeviceTokenPoll, GitHubClient, GitHubUser, RepoInfo};
 
 #[derive(Default)]
 struct MemoryTokens {

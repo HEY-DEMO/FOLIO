@@ -133,7 +133,7 @@ impl GitHubClient for UreqGitHubClient {
             .agent
             .post("https://github.com/login/device/code")
             .header("Accept", "application/json")
-            .header("User-Agent", "markdown-notepad")
+            .header("User-Agent", "folio")
             .send_form([("client_id", client_id), ("scope", "repo")])
             .map_err(map_ureq_err)?;
 
@@ -163,7 +163,7 @@ impl GitHubClient for UreqGitHubClient {
             .agent
             .post("https://github.com/login/oauth/access_token")
             .header("Accept", "application/json")
-            .header("User-Agent", "markdown-notepad")
+            .header("User-Agent", "folio")
             .send_form([
                 ("client_id", client_id),
                 ("device_code", device_code),
@@ -202,7 +202,7 @@ impl GitHubClient for UreqGitHubClient {
             .get("https://api.github.com/user")
             .header("Authorization", format!("Bearer {token}"))
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "markdown-notepad")
+            .header("User-Agent", "folio")
             .call()
             .map_err(map_ureq_err)?;
 
@@ -233,7 +233,7 @@ impl GitHubClient for UreqGitHubClient {
             .get(&get_url)
             .header("Authorization", format!("Bearer {token}"))
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "markdown-notepad")
+            .header("User-Agent", "folio")
             .call()
             .map_err(map_ureq_err)?;
 
@@ -264,12 +264,12 @@ impl GitHubClient for UreqGitHubClient {
             .post("https://api.github.com/user/repos")
             .header("Authorization", format!("Bearer {token}"))
             .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "markdown-notepad")
+            .header("User-Agent", "folio")
             .send_json(json!({
                 "name": repo_name,
                 "private": true,
                 "auto_init": false,
-                "description": "Private Markdown Notepad sync repository"
+                "description": "Private FOLIO sync repository"
             }))
             .map_err(map_ureq_err)?;
 

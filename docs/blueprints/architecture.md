@@ -1,4 +1,4 @@
-# Architecture Blueprint
+# FOLIO Architecture Blueprint
 
 Cross-platform, file-first Markdown notepad built in Rust with `gpui`.
 

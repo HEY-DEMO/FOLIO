@@ -1,4 +1,8 @@
-# Markdown Notepad
+<p align="center">
+  <img src="assets/icon.png" width="112" alt="FOLIO app icon" />
+</p>
+
+# FOLIO
 
 A fast, file-first Markdown notepad built in Rust (`gpui`), featuring daily **Journals**, folder and favorite-category organization, raw Markdown syntax highlighting, and automatic sync to a private GitHub repository.
 

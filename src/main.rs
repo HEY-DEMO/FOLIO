@@ -1,10 +1,10 @@
 use gpui::{App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 
-use notepad::app::config::Config;
-use notepad::app::keymap::register_keybindings;
-use notepad::app::theme::Theme;
-use notepad::ui::window::NotepadWindow;
+use folio::app::config::Config;
+use folio::app::keymap::register_keybindings;
+use folio::app::theme::Theme;
+use folio::ui::window::NotepadWindow;
 
 fn main() {
     application().run(|cx: &mut App| {
@@ -31,7 +31,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Markdown Notepad".into()),
+                    title: Some("FOLIO".into()),
                     appears_transparent: true,
                     ..Default::default()
                 }),

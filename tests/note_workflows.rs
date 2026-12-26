@@ -2,11 +2,11 @@ use std::fs;
 use std::thread::sleep;
 use std::time::Duration;
 
-use notepad::core::buffer::LineEnding;
-use notepad::core::markdown::TokenKind;
-use notepad::core::note::{Note, NoteId};
-use notepad::storage::error::StorageError;
-use notepad::storage::file_io::{read_note, write_note};
+use folio::core::buffer::LineEnding;
+use folio::core::markdown::TokenKind;
+use folio::core::note::{Note, NoteId};
+use folio::storage::error::StorageError;
+use folio::storage::file_io::{read_note, write_note};
 
 #[test]
 fn note_roundtrip_preserves_crlf_and_tracks_undo_dirty_state() {

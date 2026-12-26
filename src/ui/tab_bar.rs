@@ -1,6 +1,8 @@
+use std::sync::{Arc, OnceLock};
+
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window,
-    WindowControlArea, div, prelude::*, px,
+    App, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, prelude::*, px,
 };
 
 use crate::app::actions::{OpenJournals, OpenNote, OpenSyncSettings, SaveNote, ToggleTheme};
@@ -11,6 +13,17 @@ use crate::app::workspace::{TabId, WorkspaceState};
 use super::journal_view::calendar_glyph;
 use super::primitives::{icon_button, tab_pill};
 use super::sidebar::sidebar_toggle_icon;
+
+fn app_logo_image() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../assets/icon.png").to_vec(),
+        ))
+    })
+    .clone()
+}
 
 fn top_bar_sync_button(sync_status: &SyncStatus, theme: &Theme) -> impl IntoElement {
     let (label, color) = match sync_status {
@@ -157,18 +170,10 @@ pub fn render_tab_bar(
                         .child(sidebar_toggle_icon(theme.text_secondary)),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
+                    img(app_logo_image())
                         .size(px(24.0))
-                        .rounded(px(6.0))
-                        .bg(theme.bg_tab_active)
-                        .border_1()
-                        .border_color(theme.border_hairline)
-                        .text_size(px(12.0))
-                        .text_color(theme.accent_primary)
-                        .child("M"),
+                        .rounded(px(5.0))
+                        .object_fit(ObjectFit::Contain),
                 )
                 .child(strip)
                 .child(icon_button("new-note-btn", "+", theme, move |window, cx| {

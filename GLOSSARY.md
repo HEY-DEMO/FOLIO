@@ -1,4 +1,4 @@
-# Markdown Notepad
+# FOLIO
 
 A cross-platform, file-first Markdown notepad focused on fast raw-text editing with clean extension seams for future features.
 
