@@ -22,13 +22,9 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (${{ matrix.os }})
+    name: Verify (windows-latest)
     if: github.ref == 'refs/heads/main'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - name: Enforce main branch
         if: github.ref != 'refs/heads/main'
@@ -38,28 +34,6 @@ jobs:
 
       - name: Checkout repository
         uses: actions/checkout@v4
-
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libssl-dev \
-            zlib1g-dev \
-            libdbus-1-dev \
-            libx11-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libx11-xcb-dev \
-            libwayland-dev \
-            libegl-dev \
-            libfontconfig1-dev \
-            libfreetype-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -148,49 +122,14 @@ jobs:
           git push origin main "${{ steps.version.outputs.tag }}"
 
   build:
-    name: Build (${{ matrix.target_label }})
+    name: Build (windows-x86_64)
     needs: bump
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - os: windows-latest
-            target_label: windows-x86_64
-            archive_ext: zip
-          - os: macos-latest
-            target_label: macos-arm64
-            archive_ext: tar.gz
-          - os: ubuntu-latest
-            target_label: linux-x86_64
-            archive_ext: tar.gz
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - name: Checkout tag
         uses: actions/checkout@v4
         with:
           ref: ${{ needs.bump.outputs.tag }}
-
-      - name: Install Linux desktop dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libssl-dev \
-            zlib1g-dev \
-            libdbus-1-dev \
-            libx11-dev \
-            libxkbcommon-dev \
-            libxkbcommon-x11-dev \
-            libxcb1-dev \
-            libxcb-render0-dev \
-            libxcb-shape0-dev \
-            libxcb-xfixes0-dev \
-            libx11-xcb-dev \
-            libwayland-dev \
-            libegl-dev \
-            libfontconfig1-dev \
-            libfreetype-dev
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -204,29 +143,18 @@ jobs:
         run: cargo build --release --locked
 
       - name: Package release archive (Windows)
-        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $tag = "${{ needs.bump.outputs.tag }}"
-          $stage = "stage/folio-$tag-${{ matrix.target_label }}"
+          $stage = "stage/folio-$tag-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item target/release/folio.exe, README.md, LICENSE $stage
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/folio-$tag-${{ matrix.target_label }}.zip"
-
-      - name: Package release archive (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          TAG="${{ needs.bump.outputs.tag }}"
-          STAGE="stage/folio-${TAG}-${{ matrix.target_label }}"
-          mkdir -p "$STAGE" dist
-          cp target/release/folio README.md LICENSE "$STAGE/"
-          tar -C stage -czf "dist/folio-${TAG}-${{ matrix.target_label }}.tar.gz" "folio-${TAG}-${{ matrix.target_label }}"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/folio-$tag-windows-x86_64.zip"
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
         with:
-          name: folio-${{ matrix.target_label }}
+          name: folio-windows-x86_64
           path: dist/*
           if-no-files-found: error
 
