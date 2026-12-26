@@ -142,14 +142,33 @@ jobs:
           NOTEPAD_GITHUB_CLIENT_ID: ${{ vars.NOTEPAD_GITHUB_CLIENT_ID }}
         run: cargo build --release --locked
 
-      - name: Package release archive (Windows)
+      - name: Build Windows installer & portable archive
         shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.bump.outputs.version }}
+          APP_TAG: ${{ needs.bump.outputs.tag }}
         run: |
-          $tag = "${{ needs.bump.outputs.tag }}"
-          $stage = "stage/folio-$tag-windows-x86_64"
+          $stage = "stage/folio-$($env:APP_TAG)-windows-x86_64"
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item target/release/folio.exe, README.md, LICENSE $stage
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/folio-$tag-windows-x86_64.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/folio-$($env:APP_TAG)-windows-x86_64.zip"
+
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmd = Get-Command iscc -ErrorAction SilentlyContinue
+            if ($cmd) { $iscc = $cmd.Source }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DMyAppVersion=$($env:APP_VERSION)" assets/installer.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "Inno Setup compilation failed with exit code $LASTEXITCODE"
+          }
 
       - name: Upload release artifact
         uses: actions/upload-artifact@v4
