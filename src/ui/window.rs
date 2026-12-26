@@ -1,0 +1,2045 @@
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{Local, NaiveDate};
+use gpui::{
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
+    PathPromptOptions, Styled, Subscription, Window, div, prelude::*,
+};
+
+use crate::app::actions::*;
+use crate::app::config::Config;
+use crate::app::journal::{
+    compose_journal_file, create_daily_journal, discard_empty_journal, is_disk_journal_empty,
+    is_journal_content_empty, journal_base_folder, journal_file_path, split_journal_content,
+};
+use crate::app::sidebar::{
+    SidebarScan, create_favorite_category, create_folder_in_sync, create_regular_note_in_folder,
+    scan_sync_folder_contents, toggle_favorite_in_category,
+};
+use crate::app::sync::{
+    DeviceLoginStep, PERIODIC_SYNC_INTERVAL, SyncCoordinator, SyncCycleReport, SyncStatus,
+    apply_pull_to_workspace, is_path_in_sync_folder, next_sync_interval,
+};
+use crate::app::theme::Theme;
+use crate::app::workspace::{TabId, WorkspaceState};
+use crate::core::note::{Note, NoteId};
+use crate::storage::config_store::{DEFAULT_SYNC_REPO_NAME, SyncConfig};
+use crate::storage::error::StorageError;
+use crate::storage::file_io::{ensure_markdown_extension, read_note, write_note};
+use crate::storage::git_sync::{has_pending_sync, is_markdown_path};
+use crate::storage::platform::{canonical_path_key, default_line_ending};
+
+use super::editor_view::EditorView;
+use super::journal_view::{
+    JournalUiState, JournalViewActions, render_journal_view, shift_week,
+};
+use super::primitives::{confirm_modal, toast_banner};
+use super::sidebar::{SidebarActions, SidebarInlineInput, SidebarUiState, render_sidebar};
+use super::status_bar::render_status_bar;
+use super::sync_modal::{ModalField, SyncModalActions, SyncModalState, render_sync_modal};
+use super::tab_bar::render_tab_bar;
+
+#[derive(Clone, Debug)]
+enum PendingModal {
+    CloseDirtyTab {
+        tab_id: TabId,
+        title: String,
+        close_window_after: bool,
+    },
+    OverwriteModified {
+        tab_id: TabId,
+        path: PathBuf,
+    },
+    ClosingSync,
+    CloseOfflinePrompt {
+        reason: String,
+    },
+    EmptyJournalPrompt {
+        target_date: NaiveDate,
+        target_week_anchor: NaiveDate,
+    },
+}
+
+/// Root window shell coordinating `TabBar`, `Sidebar`, `EditorView`, `StatusBar`, and modals.
+pub struct NotepadWindow {
+    root_focus: FocusHandle,
+    workspace: Entity<WorkspaceState>,
+    editor: Entity<EditorView>,
+    journals_active: bool,
+    journal: JournalUiState,
+    journal_mood: Option<u8>,
+    journal_explicitly_kept: bool,
+    journal_note: Option<Entity<Note>>,
+    journal_editor: Option<Entity<EditorView>>,
+    journal_autosave_gen: u64,
+    _journal_observation: Option<Subscription>,
+    sidebar: SidebarUiState,
+    sidebar_scan: SidebarScan,
+    toast_message: Option<String>,
+    pending_modal: Option<PendingModal>,
+    sync_coordinator: SyncCoordinator,
+    sync_status: SyncStatus,
+    sync_modal: Option<SyncModalState>,
+    debounce_generation: u64,
+    sync_in_flight: bool,
+    close_sync_bypassed: bool,
+    allow_close: bool,
+}
+
+impl NotepadWindow {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let workspace = cx.new(|_| WorkspaceState::new());
+        let fallback_note = cx.new(|_| Note::new_scratch(NoteId(0), "Untitled.md".to_owned(), default_line_ending()));
+        let editor = cx.new(|cx| EditorView::new(fallback_note, cx));
+
+        let sync_coordinator = SyncCoordinator::default_production();
+        let sync_cfg = cx.global::<Config>().sync.clone();
+        let is_connected = sync_cfg.github_username.is_some()
+            && sync_cfg.sync_folder.is_some()
+            && sync_coordinator.has_stored_token();
+        let sync_status = if is_connected {
+            SyncStatus::Syncing
+        } else {
+            SyncStatus::NotConnected
+        };
+
+        let sidebar = SidebarUiState::new(cx);
+        let sidebar_scan = scan_sync_folder_contents(&journal_base_folder(&sync_cfg));
+
+        let view_entity = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            view_entity
+                .update(cx, |this, cx| this.handle_window_should_close(window, cx))
+                .unwrap_or(true)
+        });
+
+        let journal = JournalUiState::default();
+        let mut this = Self {
+            root_focus: cx.focus_handle(),
+            workspace,
+            editor,
+            journals_active: true,
+            journal,
+            journal_mood: None,
+            journal_explicitly_kept: false,
+            journal_note: None,
+            journal_editor: None,
+            journal_autosave_gen: 0,
+            _journal_observation: None,
+            sidebar,
+            sidebar_scan,
+            toast_message: None,
+            pending_modal: None,
+            sync_coordinator,
+            sync_status,
+            sync_modal: None,
+            debounce_generation: 0,
+            sync_in_flight: is_connected,
+            close_sync_bypassed: false,
+            allow_close: false,
+        };
+        this.load_journal_for_date(journal.selected_date, window, cx);
+
+        if is_connected {
+            let coord = this.sync_coordinator.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { coord.launch_pull(&sync_cfg) })
+                    .await;
+                let _ = this.update_in(cx, |this, _window, cx| {
+                    this.sync_in_flight = false;
+                    match result {
+                        Ok(report) => this.apply_sync_report(report, cx),
+                        Err(err) => {
+                            this.sync_status = SyncStatus::Error(err.to_string());
+                            this.toast_message = Some(format!("GitHub launch sync failed: {err}"));
+                            cx.notify();
+                        }
+                    }
+                });
+            })
+            .detach();
+        }
+
+        this.start_periodic_sync_loop(window, cx);
+        this
+    }
+
+    fn start_periodic_sync_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let coord = self.sync_coordinator.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                let interval = this
+                    .update(cx, |this, _| {
+                        next_sync_interval(&this.sync_status).unwrap_or(PERIODIC_SYNC_INTERVAL)
+                    })
+                    .ok();
+                let Some(wait) = interval else {
+                    return;
+                };
+                cx.background_executor().timer(wait).await;
+
+                let prep = this
+                    .update(cx, |this, cx| {
+                        let cfg = cx.global::<Config>().sync.clone();
+                        if this.sync_in_flight || matches!(this.sync_status, SyncStatus::NotConnected)
+                        {
+                            None
+                        } else {
+                            this.sync_in_flight = true;
+                            this.sync_status = SyncStatus::Syncing;
+                            cx.notify();
+                            Some(cfg)
+                        }
+                    })
+                    .ok()
+                    .flatten();
+
+                let Some(sync_cfg) = prep else {
+                    continue;
+                };
+
+                let c = coord.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { c.periodic_sync_step(&sync_cfg) })
+                    .await;
+
+                let updated = this
+                    .update_in(cx, |this, _window, cx| {
+                        this.sync_in_flight = false;
+                        match result {
+                            Ok(Some(report)) => this.apply_sync_report(report, cx),
+                            Ok(None) => {
+                                this.sync_status = SyncStatus::NotConnected;
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                this.sync_status = SyncStatus::Error(err.to_string());
+                                cx.notify();
+                            }
+                        }
+                    })
+                    .is_ok();
+                if !updated {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_window_should_close(window, cx) {
+            self.allow_close = true;
+            window.remove_window();
+        }
+    }
+
+    fn handle_window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.allow_close {
+            return true;
+        }
+        if self.is_active_journal_empty_unkept(cx) {
+            let base = journal_base_folder(&cx.global::<Config>().sync);
+            let _ = discard_empty_journal(&base, self.journal.selected_date);
+            self.journal_note = None;
+            self.journal_editor = None;
+        } else {
+            self.flush_active_journal_now(cx);
+        }
+        if let Some((tab_id, title)) = self.workspace.read(cx).first_dirty_tab(cx) {
+            self.pending_modal = Some(PendingModal::CloseDirtyTab {
+                tab_id,
+                title,
+                close_window_after: true,
+            });
+            cx.notify();
+            return false;
+        }
+
+        if self.close_sync_bypassed {
+            return true;
+        }
+
+        let sync_cfg = cx.global::<Config>().sync.clone();
+        let is_connected = sync_cfg.github_username.is_some()
+            && !matches!(self.sync_status, SyncStatus::NotConnected)
+            && self.sync_coordinator.has_stored_token();
+        let has_pending = is_connected
+            && sync_cfg
+                .sync_folder
+                .as_deref()
+                .is_some_and(|dir| has_pending_sync(dir).unwrap_or(false));
+
+        if has_pending {
+            self.start_close_sync_flush(window, cx);
+            return false;
+        }
+
+        true
+    }
+
+    fn start_close_sync_flush(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sync_cfg = cx.global::<Config>().sync.clone();
+        self.pending_modal = Some(PendingModal::ClosingSync);
+        self.sync_status = SyncStatus::Syncing;
+        cx.notify();
+
+        let coord = self.sync_coordinator.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    std::thread::spawn(move || {
+                        let _ = tx.send(coord.flush_pending_before_close(&sync_cfg));
+                    });
+                    match rx.recv_timeout(Duration::from_secs(8)) {
+                        Ok(res) => res,
+                        Err(_) => Ok(false),
+                    }
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !matches!(this.pending_modal, Some(PendingModal::ClosingSync)) {
+                    return;
+                }
+                match result {
+                    Ok(true) => {
+                        this.pending_modal = None;
+                        this.sync_status = SyncStatus::Synced;
+                        this.allow_close = true;
+                        window.remove_window();
+                    }
+                    Ok(false) => {
+                        this.sync_status = SyncStatus::OfflinePending;
+                        this.pending_modal = Some(PendingModal::CloseOfflinePrompt {
+                            reason: "No internet connection (or GitHub timed out). Your changes are saved locally.".to_owned(),
+                        });
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        this.sync_status = SyncStatus::Error(err.to_string());
+                        this.pending_modal = Some(PendingModal::CloseOfflinePrompt {
+                            reason: format!("Sync before close failed: {err}"),
+                        });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn sync_editor_to_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.journals_active = false;
+        let active_note = self.workspace.read(cx).active_note().cloned();
+        if let Some(note) = active_note {
+            self.editor.update(cx, |ed, cx| {
+                ed.set_note(note, window, cx);
+            });
+            window.focus(&self.editor.focus_handle(cx), cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_active_content(&self, window: &mut Window, cx: &mut App) {
+        if self.journals_active {
+            if let Some(ed) = &self.journal_editor {
+                window.focus(&ed.focus_handle(cx), cx);
+            } else {
+                window.focus(&self.root_focus, cx);
+            }
+        } else {
+            window.focus(&self.editor.focus_handle(cx), cx);
+        }
+    }
+
+    fn is_active_journal_empty_unkept(&self, cx: &App) -> bool {
+        if self.journal_explicitly_kept {
+            return false;
+        }
+        let Some(note_entity) = &self.journal_note else {
+            return false;
+        };
+        let body = note_entity.read(cx).buffer().export_text();
+        is_journal_content_empty(self.journal.selected_date, &body, self.journal_mood)
+    }
+
+    fn write_active_journal_file(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(note_entity) = self.journal_note.clone() else {
+            return;
+        };
+        let (is_dirty, path_opt, body) = {
+            let note = note_entity.read(cx);
+            (
+                note.is_dirty(),
+                note.path.clone(),
+                note.buffer().export_text(),
+            )
+        };
+        let Some(path) = path_opt else {
+            return;
+        };
+        if !force && !is_dirty {
+            return;
+        }
+        let full_text = compose_journal_file(&body, self.journal_mood);
+        if let Ok(new_mtime) = write_note(&path, &full_text, None, true) {
+            note_entity.update(cx, |note, cx| {
+                note.mark_saved(path.clone(), new_mtime);
+                cx.notify();
+            });
+            self.mark_synced_save_if_needed(&path, cx);
+        }
+    }
+
+    fn flush_active_journal_now(&mut self, cx: &mut Context<Self>) {
+        self.write_active_journal_file(false, cx);
+    }
+
+    fn on_journal_note_changed(&mut self, cx: &mut Context<Self>) {
+        let is_dirty = self
+            .journal_note
+            .as_ref()
+            .is_some_and(|n| n.read(cx).is_dirty());
+        if !is_dirty || self.is_active_journal_empty_unkept(cx) {
+            return;
+        }
+        self.journal_autosave_gen += 1;
+        let expected_gen = self.journal_autosave_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.journal_autosave_gen == expected_gen {
+                    this.flush_active_journal_now(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn request_journal_date(
+        &mut self,
+        target_date: NaiveDate,
+        target_week_anchor: NaiveDate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if target_date != self.journal.selected_date && self.is_active_journal_empty_unkept(cx) {
+            self.pending_modal = Some(PendingModal::EmptyJournalPrompt {
+                target_date,
+                target_week_anchor,
+            });
+            cx.notify();
+            return;
+        }
+        self.journal.week_anchor = target_week_anchor;
+        self.journal.fav_picker_open = false;
+        self.load_journal_for_date(target_date, window, cx);
+    }
+
+    fn load_journal_for_date(
+        &mut self,
+        date: NaiveDate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.journal.selected_date != date {
+            self.flush_active_journal_now(cx);
+        }
+        self.journal.selected_date = date;
+        self.journal.fav_picker_open = false;
+        self.journal_explicitly_kept = false;
+        let base_folder = journal_base_folder(&cx.global::<Config>().sync);
+        let path = journal_file_path(&base_folder, date);
+
+        if path.is_file()
+            && let Ok(loaded) = read_note(&path)
+            && !is_disk_journal_empty(&loaded.raw_text)
+        {
+            let (mood, clean_body) = split_journal_content(&loaded.raw_text);
+            self.journal_mood = mood;
+            let entity = cx.new(|_| {
+                Note::from_loaded(
+                    NoteId(10_000),
+                    loaded.path,
+                    &clean_body,
+                    default_line_ending(),
+                    loaded.mtime,
+                )
+            });
+
+            let sub = cx.observe(&entity, |this, _, cx| {
+                this.on_journal_note_changed(cx);
+            });
+            self._journal_observation = Some(sub);
+            if let Some(ed) = &self.journal_editor {
+                ed.update(cx, |e, cx| e.set_note(entity.clone(), window, cx));
+            } else {
+                self.journal_editor = Some(cx.new(|cx| EditorView::new(entity.clone(), cx)));
+            }
+            if self.journals_active
+                && let Some(ed) = &self.journal_editor
+            {
+                window.focus(&ed.focus_handle(cx), cx);
+            }
+            self.journal_note = Some(entity);
+            cx.notify();
+            return;
+        }
+
+        self._journal_observation = None;
+        self.journal_mood = None;
+        self.journal_note = None;
+        self.journal_editor = None;
+        if self.journals_active {
+            window.focus(&self.root_focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn create_active_journal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let base_folder = journal_base_folder(&cx.global::<Config>().sync);
+        let date = self.journal.selected_date;
+        match create_daily_journal(&base_folder, date) {
+            Ok(_) => {
+                self.load_journal_for_date(date, window, cx);
+                self.refresh_sidebar_entries(cx);
+            }
+            Err(err) => {
+                self.toast_message = Some(err.to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    fn open_journals_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.journals_active = true;
+        let selected = self.journal.selected_date;
+        self.load_journal_for_date(selected, window, cx);
+    }
+
+    fn set_journal_mood(&mut self, score: u8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.journal_note.is_none() {
+            self.create_active_journal(window, cx);
+        }
+        if self.journal_note.is_none() {
+            return;
+        }
+        self.journal_mood = if self.journal_mood == Some(score) {
+            None
+        } else {
+            Some(score)
+        };
+        self.write_active_journal_file(true, cx);
+        self.refresh_sidebar_entries(cx);
+        cx.notify();
+    }
+
+    fn select_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |ws, _| ws.set_active_tab(tab_id));
+        self.sync_editor_to_active_tab(window, cx);
+    }
+
+    fn request_close_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let dirty_title = self
+            .workspace
+            .read(cx)
+            .note_for_tab(tab_id)
+            .and_then(|n| {
+                let note = n.read(cx);
+                note.is_dirty().then(|| note.title.clone())
+            });
+
+        if let Some(title) = dirty_title {
+            self.pending_modal = Some(PendingModal::CloseDirtyTab {
+                tab_id,
+                title,
+                close_window_after: false,
+            });
+            cx.notify();
+        } else {
+            self.force_close_tab(tab_id, false, window, cx);
+        }
+    }
+
+    fn force_close_tab(
+        &mut self,
+        tab_id: TabId,
+        close_window_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace.update(cx, |ws, cx| {
+            ws.close_tab(tab_id, cx);
+        });
+        if close_window_after {
+            self.request_window_close(window, cx);
+            return;
+        }
+        if self.workspace.read(cx).tabs().is_empty() {
+            self.open_journals_view(window, cx);
+        } else {
+            self.sync_editor_to_active_tab(window, cx);
+        }
+    }
+
+    fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace.update(cx, |ws, cx| {
+            ws.new_scratch(cx);
+        });
+        self.sync_editor_to_active_tab(window, cx);
+    }
+
+    fn on_open_note(&mut self, _: &OpenNote, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let bg = cx.background_executor().clone();
+            let loaded_results = bg
+                .spawn(async move {
+                    paths
+                        .into_iter()
+                        .map(|p| read_note(&p))
+                        .collect::<Vec<_>>()
+                })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| {
+                for res in loaded_results {
+                    match res {
+                        Ok(loaded) => {
+                            this.workspace.update(cx, |ws, cx| {
+                                ws.open_loaded(loaded, cx);
+                            });
+                        }
+                        Err(err) => {
+                            this.toast_message = Some(err.to_string());
+                        }
+                    }
+                }
+                this.sync_editor_to_active_tab(window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn on_save_note(&mut self, _: &SaveNote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.journals_active {
+            self.flush_active_journal_now(cx);
+            cx.notify();
+            return;
+        }
+        let Some(tab_id) = self.workspace.read(cx).active_tab_id() else {
+            return;
+        };
+        self.save_tab(tab_id, false, false, window, cx);
+    }
+
+    fn on_save_note_as(&mut self, _: &SaveNoteAs, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab_id) = self.workspace.read(cx).active_tab_id() else {
+            return;
+        };
+        self.prompt_save_as(tab_id, false, window, cx);
+    }
+
+    fn save_tab(
+        &mut self,
+        tab_id: TabId,
+        force_overwrite: bool,
+        close_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(note_entity) = self.workspace.read(cx).note_for_tab(tab_id).cloned() else {
+            return;
+        };
+        let (path_opt, mtime, contents) = {
+            let note = note_entity.read(cx);
+            (
+                note.path.clone(),
+                note.last_saved_mtime,
+                note.buffer().export_text(),
+            )
+        };
+        let Some(path) = path_opt else {
+            self.prompt_save_as(tab_id, close_after, window, cx);
+            return;
+        };
+
+        cx.spawn_in(window, async move |this, cx| {
+            let path_for_io = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { write_note(&path_for_io, &contents, mtime, force_overwrite) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(new_mtime) => {
+                    note_entity.update(cx, |note, cx| {
+                        note.mark_saved(path.clone(), new_mtime);
+                        cx.notify();
+                    });
+                    this.mark_synced_save_if_needed(&path, cx);
+                    if close_after {
+                        this.force_close_tab(tab_id, true, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                Err(StorageError::ModifiedOnDisk(conflict_path)) => {
+                    this.pending_modal = Some(PendingModal::OverwriteModified {
+                        tab_id,
+                        path: conflict_path,
+                    });
+                    cx.notify();
+                }
+                Err(err) => {
+                    this.toast_message = Some(err.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn prompt_save_as(
+        &mut self,
+        tab_id: TabId,
+        close_after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(note_entity) = self.workspace.read(cx).note_for_tab(tab_id).cloned() else {
+            return;
+        };
+        let (start_dir, suggested, contents) = {
+            let note = note_entity.read(cx);
+            let default_sync_dir = cx
+                .global::<Config>()
+                .sync
+                .sync_folder
+                .clone()
+                .filter(|_| !matches!(self.sync_status, SyncStatus::NotConnected));
+            let dir = note
+                .path
+                .as_ref()
+                .and_then(|p| p.parent().map(ToOwned::to_owned))
+                .or(default_sync_dir)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            (dir, note.title.clone(), note.buffer().export_text())
+        };
+
+        let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(raw_chosen_path))) = rx.await else {
+                return;
+            };
+            let chosen_path = ensure_markdown_extension(raw_chosen_path);
+            let io_path = chosen_path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { write_note(&io_path, &contents, None, true) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(new_mtime) => {
+                    let old_path = note_entity.read(cx).path.clone();
+                    note_entity.update(cx, |note, cx| {
+                        note.mark_saved(chosen_path.clone(), new_mtime);
+                        cx.notify();
+                    });
+                    this.workspace.update(cx, |ws, _| {
+                        ws.record_saved_path(&note_entity, old_path, &chosen_path);
+                    });
+                    this.mark_synced_save_if_needed(&chosen_path, cx);
+                    if close_after {
+                        this.force_close_tab(tab_id, true, window, cx);
+                    } else {
+                        cx.notify();
+                    }
+                }
+                Err(err) => {
+                    this.toast_message = Some(err.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, _window: &mut Window, cx: &mut Context<Self>) {
+        let next_dark = !cx.global::<Theme>().is_dark;
+        cx.update_global::<Config, _>(|cfg, _| {
+            cfg.dark_mode = next_dark;
+            cfg.persist();
+        });
+        cx.set_global(if next_dark {
+            Theme::dark()
+        } else {
+            Theme::light()
+        });
+        cx.notify();
+    }
+
+    fn refresh_sidebar_entries(&mut self, cx: &App) {
+        let base = journal_base_folder(&cx.global::<Config>().sync);
+        self.sidebar_scan = scan_sync_folder_contents(&base);
+    }
+
+    fn commit_sidebar_inline_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mode) = self.sidebar.inline_input_mode.take() else {
+            return;
+        };
+        let input = std::mem::take(&mut self.sidebar.inline_input_text);
+        let base = journal_base_folder(&cx.global::<Config>().sync);
+        match mode {
+            SidebarInlineInput::NewCategory => {
+                let mut created = false;
+                cx.update_global::<Config, _>(|cfg, _| {
+                    created = create_favorite_category(&mut cfg.favorite_categories, &input);
+                    if created {
+                        cfg.persist();
+                    }
+                });
+                if !created {
+                    self.toast_message = Some("Category name empty or already exists.".to_owned());
+                }
+            }
+            SidebarInlineInput::NewFolder => {
+                match create_folder_in_sync(&base, &input) {
+                    Ok(_) => self.refresh_sidebar_entries(cx),
+                    Err(err) => self.toast_message = Some(err.to_string()),
+                }
+            }
+            SidebarInlineInput::NewNoteInFolder(folder_opt) => {
+                let target_dir = match folder_opt {
+                    Some(rel) => base.join(rel),
+                    None => base,
+                };
+                match create_regular_note_in_folder(&target_dir, &input) {
+                    Ok(loaded) => {
+                        let saved_path = loaded.path.clone();
+                        self.workspace.update(cx, |ws, cx| {
+                            ws.open_loaded(loaded, cx);
+                        });
+                        self.sync_editor_to_active_tab(window, cx);
+                        self.mark_synced_save_if_needed(&saved_path, cx);
+                        self.refresh_sidebar_entries(cx);
+                    }
+                    Err(err) => self.toast_message = Some(err.to_string()),
+                }
+            }
+        }
+        self.focus_active_content(window, cx);
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar.is_open = !self.sidebar.is_open;
+        if self.sidebar.is_open {
+            self.refresh_sidebar_entries(cx);
+        } else {
+            self.sidebar.search_active = false;
+            self.focus_active_content(window, cx);
+        }
+        self.sidebar.anim_start = Some(std::time::Instant::now());
+        self.schedule_sidebar_animation_frame(window, cx);
+        cx.notify();
+    }
+
+    fn schedule_sidebar_animation_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                let Some(start) = this.sidebar.anim_start else {
+                    return;
+                };
+                let t = (start.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+                // Ease-out cubic
+                let eased = 1.0 - (1.0 - t).powi(3);
+                this.sidebar.anim_progress = if this.sidebar.is_open {
+                    eased
+                } else {
+                    1.0 - eased
+                };
+                if t < 1.0 {
+                    this.schedule_sidebar_animation_frame(window, cx);
+                } else {
+                    this.sidebar.anim_start = None;
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn open_note_from_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab_id) = self.workspace.update(cx, |ws, _| ws.focus_existing_path(&path)) {
+            let _ = tab_id;
+            self.sync_editor_to_active_tab(window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { read_note(&path) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(loaded) => {
+                    this.workspace.update(cx, |ws, cx| {
+                        ws.open_loaded(loaded, cx);
+                    });
+                    this.sync_editor_to_active_tab(window, cx);
+                }
+                Err(err) => {
+                    this.toast_message = Some(err.to_string());
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_sync_report(&mut self, report: SyncCycleReport, cx: &mut Context<Self>) {
+        self.sync_status = report.status;
+        let reconcile = self
+            .workspace
+            .update(cx, |ws, cx| apply_pull_to_workspace(&report.pull, ws, cx));
+        if let Ok(rec) = reconcile {
+            if !rec.conflict_copies.is_empty() {
+                self.toast_message = Some(format!(
+                    "Sync conflict: saved {} conflict copy file(s) in SyncFolder",
+                    rec.conflict_copies.len()
+                ));
+            } else if !rec.skipped_dirty_paths.is_empty() {
+                self.toast_message = Some(
+                    "Remote update pulled; unsaved open tab(s) kept intact.".to_owned(),
+                );
+            }
+        }
+        if let Some(j_entity) = self.journal_note.clone() {
+            let (is_dirty, path_opt) = {
+                let note = j_entity.read(cx);
+                (note.is_dirty(), note.path.clone())
+            };
+            if let Some(path) = path_opt
+                && report
+                    .pull
+                    .updated_paths
+                    .iter()
+                    .any(|p| canonical_path_key(p) == canonical_path_key(&path))
+                && !is_dirty
+                && let Ok(loaded) = read_note(&path)
+            {
+                let (mood, clean_body) = split_journal_content(&loaded.raw_text);
+                self.journal_mood = mood;
+                j_entity.update(cx, |note, _| {
+                    note.reload_from_disk(&clean_body, default_line_ending(), loaded.mtime);
+                });
+                cx.notify();
+            }
+        }
+        self.refresh_sidebar_entries(cx);
+        cx.notify();
+    }
+
+    fn mark_synced_save_if_needed(&mut self, saved_path: &Path, cx: &mut Context<Self>) {
+        if matches!(self.sync_status, SyncStatus::NotConnected) {
+            return;
+        }
+        let sync_cfg = cx.global::<Config>().sync.clone();
+        let Some(sync_folder) = sync_cfg.sync_folder.as_ref() else {
+            return;
+        };
+        if !is_path_in_sync_folder(sync_folder, saved_path) {
+            return;
+        }
+        self.refresh_sidebar_entries(cx);
+        if !is_markdown_path(saved_path) {
+            self.toast_message = Some(
+                "Saved locally; only .md / .markdown files sync to GitHub.".to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+
+        self.sync_status = SyncStatus::PendingLocal;
+        self.debounce_generation += 1;
+        let expected_gen = self.debounce_generation;
+        let delay = Duration::from_secs(sync_cfg.debounce_seconds.max(5));
+        let coord = self.sync_coordinator.clone();
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let should_run = this
+                .update(cx, |this, cx| {
+                    if this.debounce_generation != expected_gen
+                        || this.sync_in_flight
+                        || matches!(this.sync_status, SyncStatus::NotConnected)
+                    {
+                        return false;
+                    }
+                    this.sync_in_flight = true;
+                    this.sync_status = SyncStatus::Syncing;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !should_run {
+                return;
+            }
+
+            let cfg_now = this
+                .update(cx, |_, cx| cx.global::<Config>().sync.clone())
+                .unwrap_or(sync_cfg);
+            let result = cx
+                .background_executor()
+                .spawn(async move { coord.sync_debounced_if_dirty(&cfg_now, true) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.sync_in_flight = false;
+                match result {
+                    Ok(Some(report)) => this.apply_sync_report(report, cx),
+                    Ok(None) => {
+                        this.sync_status = SyncStatus::Synced;
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        this.sync_status = SyncStatus::Error(err.to_string());
+                        this.toast_message = Some(format!("Auto-sync failed: {err}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn open_sync_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sync_cfg = cx.global::<Config>().sync.clone();
+        let state = SyncModalState::from_config(&sync_cfg, cx);
+        let handle = state.focus_handle.clone();
+        self.sync_modal = Some(state);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn close_sync_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_modal = None;
+        self.focus_active_content(window, cx);
+        cx.notify();
+    }
+
+    fn on_sync_now(&mut self, _: &SyncNow, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.sync_status, SyncStatus::NotConnected) {
+            self.open_sync_modal(window, cx);
+            return;
+        }
+        self.trigger_manual_sync(window, cx);
+    }
+
+    fn trigger_manual_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sync_in_flight {
+            return;
+        }
+        let sync_cfg = cx.global::<Config>().sync.clone();
+        self.sync_in_flight = true;
+        self.sync_status = SyncStatus::Syncing;
+        if let Some(modal) = &mut self.sync_modal {
+            modal.busy = true;
+            modal.error_message = None;
+        }
+        cx.notify();
+
+        let coord = self.sync_coordinator.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { coord.sync_now(&sync_cfg) })
+                .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.sync_in_flight = false;
+                if let Some(modal) = &mut this.sync_modal {
+                    modal.busy = false;
+                }
+                match result {
+                    Ok(report) => this.apply_sync_report(report, cx),
+                    Err(err) => {
+                        this.sync_status = SyncStatus::Error(err.to_string());
+                        if let Some(modal) = &mut this.sync_modal {
+                            modal.error_message = Some(err.to_string());
+                        } else {
+                            this.toast_message = Some(format!("Sync failed: {err}"));
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_modal_connection(
+        &mut self,
+        account: crate::app::sync::ConnectedAccount,
+        client_id_override: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.update_global::<Config, _>(|cfg, _| {
+            cfg.sync.sync_folder = Some(account.sync_folder.clone());
+            cfg.sync.repo_name = account.repo_name.clone();
+            cfg.sync.github_username = Some(account.username.clone());
+            cfg.sync.auth_mode = Some(account.auth_mode);
+            if let Some(id) = client_id_override {
+                cfg.sync.oauth_client_id = Some(id);
+            }
+            cfg.persist();
+        });
+        let report = SyncCycleReport {
+            status: if account.pull_outcome.conflict_copies.is_empty() {
+                SyncStatus::Synced
+            } else {
+                SyncStatus::Conflict {
+                    count: account.pull_outcome.conflict_copies.len(),
+                }
+            },
+            pull: account.pull_outcome,
+            push: crate::storage::git_sync::PushOutcome::NothingToPush,
+        };
+        self.apply_sync_report(report, cx);
+        self.close_sync_modal(window, cx);
+        self.toast_message = Some(format!("Connected GitHub sync as @{}", account.username));
+        cx.notify();
+    }
+
+    fn start_device_flow_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &mut self.sync_modal else {
+            return;
+        };
+        let client_id = modal.client_id.trim().to_owned();
+        if client_id.is_empty() {
+            modal.error_message = Some(
+                "Enter a GitHub OAuth App Client ID or switch to a single-repo PAT below."
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        let sync_folder = modal.sync_folder.clone();
+        let repo_name = if modal.repo_name.trim().is_empty() {
+            DEFAULT_SYNC_REPO_NAME.to_owned()
+        } else {
+            modal.repo_name.trim().to_owned()
+        };
+        modal.busy = true;
+        modal.error_message = None;
+        cx.notify();
+
+        let coord = self.sync_coordinator.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let coord_start = coord.clone();
+            let cid = client_id.clone();
+            let prompt_res = cx
+                .background_executor()
+                .spawn(async move { coord_start.start_device_login(&cid) })
+                .await;
+
+            let prompt = match prompt_res {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = this.update_in(cx, |this, _w, cx| {
+                        if let Some(modal) = &mut this.sync_modal {
+                            modal.busy = false;
+                            modal.error_message = Some(err.to_string());
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let _ = this.update_in(cx, |this, _w, cx| {
+                if let Some(modal) = &mut this.sync_modal {
+                    modal.device_prompt = Some(prompt.clone());
+                }
+                cx.notify();
+            });
+
+            let mut interval_secs = prompt.interval_secs.max(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(prompt.expires_in_secs);
+
+            while std::time::Instant::now() < deadline {
+                cx.background_executor()
+                    .timer(Duration::from_secs(interval_secs))
+                    .await;
+
+                let still_open = this
+                    .update(cx, |this, _| this.sync_modal.is_some())
+                    .unwrap_or(false);
+                if !still_open {
+                    return;
+                }
+
+                let c = coord.clone();
+                let cid = client_id.clone();
+                let dc = prompt.device_code.clone();
+                let sf = sync_folder.clone();
+                let rn = repo_name.clone();
+                let step_res = cx
+                    .background_executor()
+                    .spawn(async move { c.poll_and_connect_device_login(&cid, &dc, &sf, &rn) })
+                    .await;
+
+                match step_res {
+                    Ok(DeviceLoginStep::Pending) => {}
+                    Ok(DeviceLoginStep::SlowDown) => {
+                        interval_secs += 5;
+                    }
+                    Ok(DeviceLoginStep::Expired) => {
+                        let _ = this.update_in(cx, |this, _w, cx| {
+                            if let Some(modal) = &mut this.sync_modal {
+                                modal.busy = false;
+                                modal.device_prompt = None;
+                                modal.error_message = Some("Device code expired; try again.".to_owned());
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Ok(DeviceLoginStep::AccessDenied) => {
+                        let _ = this.update_in(cx, |this, _w, cx| {
+                            if let Some(modal) = &mut this.sync_modal {
+                                modal.busy = false;
+                                modal.device_prompt = None;
+                                modal.error_message = Some("Authorization denied on GitHub.".to_owned());
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    Ok(DeviceLoginStep::Connected(account)) => {
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.finish_modal_connection(account, Some(client_id.clone()), window, cx);
+                        });
+                        return;
+                    }
+                    Err(err) => {
+                        let _ = this.update_in(cx, |this, _w, cx| {
+                            if let Some(modal) = &mut this.sync_modal {
+                                modal.busy = false;
+                                modal.error_message = Some(err.to_string());
+                            }
+                            cx.notify();
+                        });
+                        return;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn connect_pat_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = &mut self.sync_modal else {
+            return;
+        };
+        let pat = modal.pat_input.trim().to_owned();
+        if pat.is_empty() {
+            modal.error_message = Some("Please enter or paste a Personal Access Token.".to_owned());
+            cx.notify();
+            return;
+        }
+        let sync_folder = modal.sync_folder.clone();
+        let repo_name = if modal.repo_name.trim().is_empty() {
+            DEFAULT_SYNC_REPO_NAME.to_owned()
+        } else {
+            modal.repo_name.trim().to_owned()
+        };
+        modal.busy = true;
+        modal.error_message = None;
+        cx.notify();
+
+        let coord = self.sync_coordinator.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { coord.connect_with_pat(&pat, &sync_folder, &repo_name) })
+                .await;
+
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok(account) => this.finish_modal_connection(account, None, window, cx),
+                Err(err) => {
+                    if let Some(modal) = &mut this.sync_modal {
+                        modal.busy = false;
+                        modal.error_message = Some(err.to_string());
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn disconnect_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut sync_cfg = cx.global::<Config>().sync.clone();
+        match self.sync_coordinator.disconnect(&mut sync_cfg) {
+            Ok(()) => {
+                cx.update_global::<Config, _>(|cfg, _| {
+                    cfg.sync = SyncConfig {
+                        github_username: None,
+                        auth_mode: None,
+                        ..sync_cfg
+                    };
+                    cfg.persist();
+                });
+                self.sync_status = SyncStatus::NotConnected;
+                self.close_sync_modal(window, cx);
+                self.toast_message =
+                    Some("Disconnected GitHub sync (local SyncFolder files kept).".to_owned());
+                cx.notify();
+            }
+            Err(err) => {
+                if let Some(modal) = &mut self.sync_modal {
+                    modal.error_message = Some(err.to_string());
+                }
+                cx.notify();
+            }
+        }
+    }
+}
+
+impl Render for NotepadWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = *cx.global::<Theme>();
+        let ws = self.workspace.read(cx);
+        let active_note = if self.journals_active {
+            self.journal_note.as_ref().map(|n| n.read(cx))
+        } else {
+            ws.active_note().map(|n| n.read(cx))
+        };
+        let view_handle = cx.entity();
+
+        let tab_bar = render_tab_bar(
+            ws,
+            self.journals_active,
+            &self.sync_status,
+            &theme,
+            cx,
+            {
+                let view = view_handle.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.toggle_sidebar(window, cx));
+                }
+            },
+            {
+                let view = view_handle.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.on_new_note(&NewNote, window, cx));
+                }
+            },
+            {
+                let view = view_handle.clone();
+                move |tab_id, window, cx| {
+                    view.update(cx, |this, cx| this.select_tab(tab_id, window, cx));
+                }
+            },
+            {
+                let view = view_handle.clone();
+                move |tab_id, window, cx| {
+                    view.update(cx, |this, cx| this.request_close_tab(tab_id, window, cx));
+                }
+            },
+            {
+                let view = view_handle.clone();
+                move |window, cx| {
+                    view.update(cx, |this, cx| this.request_window_close(window, cx));
+                }
+            },
+        );
+
+        let status_bar = render_status_bar(active_note, &self.sync_status, &theme, {
+            let view = view_handle.clone();
+            move |window, cx| {
+                view.update(cx, |this, cx| this.open_sync_modal(window, cx));
+            }
+        });
+
+        let mut root = div()
+            .relative()
+            .track_focus(&self.root_focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.bg_canvas)
+            .text_color(theme.text_primary)
+            .on_action(cx.listener(Self::on_new_note))
+            .on_action(cx.listener(Self::on_open_note))
+            .on_action(cx.listener(Self::on_save_note))
+            .on_action(cx.listener(Self::on_save_note_as))
+            .on_action(cx.listener(Self::on_sync_now))
+            .on_action(cx.listener(|this, _: &OpenSyncSettings, window, cx| {
+                this.open_sync_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenJournals, window, cx| {
+                this.open_journals_view(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
+                this.toggle_sidebar(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavigateBack, window, cx| {
+                if this.workspace.update(cx, |ws, _| ws.go_back()).is_some() {
+                    this.sync_editor_to_active_tab(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NavigateForward, window, cx| {
+                if this.workspace.update(cx, |ws, _| ws.go_forward()).is_some() {
+                    this.sync_editor_to_active_tab(window, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::on_toggle_theme))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                if let Some(tab_id) = this.workspace.read(cx).active_tab_id() {
+                    this.request_close_tab(tab_id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.workspace.update(cx, |ws, _| ws.cycle_tab(1));
+                this.sync_editor_to_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                this.workspace.update(cx, |ws, _| ws.cycle_tab(-1));
+                this.sync_editor_to_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissToast, _, cx| {
+                this.toast_message = None;
+                cx.notify();
+            }))
+            .child(tab_bar);
+
+        if let Some(msg) = self.toast_message.clone() {
+            let view = view_handle.clone();
+            root = root.child(toast_banner(msg, &theme, move |_, cx| {
+                view.update(cx, |this, cx| {
+                    this.toast_message = None;
+                    cx.notify();
+                });
+            }));
+        }
+
+        let sidebar_el = {
+            let ws_ref = self.workspace.read(cx);
+            let open_notes: Vec<(PathBuf, String, String)> = ws_ref
+                .tabs()
+                .iter()
+                .filter_map(|t| {
+                    let note = t.note.read(cx);
+                    note.path
+                        .as_ref()
+                        .map(|p| (p.clone(), note.title.clone(), note.buffer().text()))
+                })
+                .collect();
+            let active_path = ws_ref
+                .active_note()
+                .and_then(|n| n.read(cx).path.clone());
+            let can_back = ws_ref.can_go_back();
+            let can_fwd = ws_ref.can_go_forward();
+            let cfg = cx.global::<Config>().clone();
+
+            let v_back = view_handle.clone();
+            let v_fwd = view_handle.clone();
+            let v_focus = view_handle.clone();
+            let v_clear = view_handle.clone();
+            let v_all = view_handle.clone();
+            let v_fav_sec = view_handle.clone();
+            let v_fld_sec = view_handle.clone();
+            let v_open = view_handle.clone();
+            let v_fav_def = view_handle.clone();
+            let v_fav_rm = view_handle.clone();
+            let v_new_cat = view_handle.clone();
+            let v_new_fld = view_handle.clone();
+            let v_new_note = view_handle.clone();
+            let v_commit = view_handle.clone();
+            let v_cancel = view_handle.clone();
+            let v_key = view_handle.clone();
+
+            render_sidebar(
+                &self.sidebar,
+                &self.sidebar_scan,
+                &open_notes,
+                active_path.as_deref(),
+                self.journals_active,
+                &cfg.favorite_categories,
+                &cfg.sync,
+                &self.sync_status,
+                can_back,
+                can_fwd,
+                &theme,
+                SidebarActions {
+                    on_back: Box::new(move |window, cx| {
+                        v_back.update(cx, |this, cx| {
+                            if this.workspace.update(cx, |ws, _| ws.go_back()).is_some() {
+                                this.sync_editor_to_active_tab(window, cx);
+                            }
+                        });
+                    }),
+                    on_forward: Box::new(move |window, cx| {
+                        v_fwd.update(cx, |this, cx| {
+                            if this.workspace.update(cx, |ws, _| ws.go_forward()).is_some() {
+                                this.sync_editor_to_active_tab(window, cx);
+                            }
+                        });
+                    }),
+                    on_focus_search: Box::new(move |window, cx| {
+                        v_focus.update(cx, |this, cx| {
+                            this.sidebar.inline_input_mode = None;
+                            this.sidebar.search_active = true;
+                            window.focus(&this.sidebar.search_focus, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_clear_search: Box::new(move |_, cx| {
+                        v_clear.update(cx, |this, cx| {
+                            this.sidebar.search_query.clear();
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_all_notes: Box::new(move |window, cx| {
+                        v_all.update(cx, |this, cx| {
+                            this.sidebar.show_all_notes = true;
+                            this.sidebar.folders_expanded = true;
+                            if !this.workspace.read(cx).tabs().is_empty() {
+                                this.sync_editor_to_active_tab(window, cx);
+                            }
+                            this.refresh_sidebar_entries(cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_favorites_section: Box::new(move |_, cx| {
+                        v_fav_sec.update(cx, |this, cx| {
+                            this.sidebar.favorites_expanded = !this.sidebar.favorites_expanded;
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_folders_section: Box::new(move |_, cx| {
+                        v_fld_sec.update(cx, |this, cx| {
+                            this.sidebar.folders_expanded = !this.sidebar.folders_expanded;
+                            cx.notify();
+                        });
+                    }),
+                    on_open_note_path: Rc::new(move |path, window, cx| {
+                        v_open.update(cx, |this, cx| {
+                            this.open_note_from_path(path, window, cx);
+                        });
+                    }),
+                    on_toggle_favorite_default: Rc::new(move |path, _, cx| {
+                        v_fav_def.update(cx, |_this, cx| {
+                            cx.update_global::<Config, _>(|cfg, _| {
+                                toggle_favorite_in_category(&mut cfg.favorite_categories, None, &path);
+                                cfg.persist();
+                            });
+                            cx.notify();
+                        });
+                    }),
+                    on_remove_favorite_from_category: Rc::new(move |category, path, _, cx| {
+                        v_fav_rm.update(cx, |_this, cx| {
+                            cx.update_global::<Config, _>(|cfg, _| {
+                                toggle_favorite_in_category(
+                                    &mut cfg.favorite_categories,
+                                    Some(&category),
+                                    &path,
+                                );
+                                cfg.persist();
+                            });
+                            cx.notify();
+                        });
+                    }),
+                    on_start_new_category: Box::new(move |window, cx| {
+                        v_new_cat.update(cx, |this, cx| {
+                            this.sidebar.favorites_expanded = true;
+                            this.sidebar.search_active = false;
+                            this.sidebar.inline_input_mode = Some(SidebarInlineInput::NewCategory);
+                            this.sidebar.inline_input_text.clear();
+                            window.focus(&this.sidebar.search_focus, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_start_new_folder: Box::new(move |window, cx| {
+                        v_new_fld.update(cx, |this, cx| {
+                            this.sidebar.folders_expanded = true;
+                            this.sidebar.search_active = false;
+                            this.sidebar.inline_input_mode = Some(SidebarInlineInput::NewFolder);
+                            this.sidebar.inline_input_text.clear();
+                            window.focus(&this.sidebar.search_focus, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_start_new_note_in_folder: Rc::new(move |folder_opt, window, cx| {
+                        v_new_note.update(cx, |this, cx| {
+                            this.sidebar.folders_expanded = true;
+                            this.sidebar.search_active = false;
+                            this.sidebar.inline_input_mode =
+                                Some(SidebarInlineInput::NewNoteInFolder(folder_opt));
+                            this.sidebar.inline_input_text.clear();
+                            window.focus(&this.sidebar.search_focus, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_commit_inline_input: Rc::new(move |window, cx| {
+                        v_commit.update(cx, |this, cx| {
+                            this.commit_sidebar_inline_input(window, cx);
+                        });
+                    }),
+                    on_cancel_inline_input: Rc::new(move |window, cx| {
+                        v_cancel.update(cx, |this, cx| {
+                            this.sidebar.inline_input_mode = None;
+                            this.sidebar.inline_input_text.clear();
+                            this.focus_active_content(window, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_search_key_down: Box::new(move |event, window, cx| {
+                        v_key.update(cx, |this, cx| {
+                            if event.keystroke.key == "escape" {
+                                this.sidebar.search_active = false;
+                                this.sidebar.inline_input_mode = None;
+                                this.sidebar.inline_input_text.clear();
+                                this.focus_active_content(window, cx);
+                                cx.notify();
+                                return;
+                            }
+                            if event.keystroke.key == "enter"
+                                && this.sidebar.inline_input_mode.is_some()
+                            {
+                                cx.stop_propagation();
+                                this.commit_sidebar_inline_input(window, cx);
+                                return;
+                            }
+                            if this.sidebar.handle_key_down(event) {
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        });
+                    }),
+                },
+            )
+        };
+
+        let main_pane: AnyElement = if self.journals_active {
+            let base_folder = journal_base_folder(&cx.global::<Config>().sync);
+            let current_journal_path = journal_file_path(&base_folder, self.journal.selected_date);
+            let current_mood = self.journal_mood;
+            let fav_categories = cx.global::<Config>().favorite_categories.clone();
+            let v_prev = view_handle.clone();
+            let v_next = view_handle.clone();
+            let v_date = view_handle.clone();
+            let v_today = view_handle.clone();
+            let v_create = view_handle.clone();
+            let v_mood = view_handle.clone();
+            let v_fav_def = view_handle.clone();
+            let v_fav_pick = view_handle.clone();
+            let v_fav_cat = view_handle.clone();
+
+            render_journal_view(
+                &self.journal,
+                &base_folder,
+                &current_journal_path,
+                current_mood,
+                &fav_categories,
+                self.journal_editor.clone(),
+                &theme,
+                JournalViewActions {
+                    on_prev_week: Box::new(move |window, cx| {
+                        v_prev.update(cx, |this, cx| {
+                            let next_anchor = shift_week(this.journal.week_anchor, -1);
+                            let next_sel = shift_week(this.journal.selected_date, -1);
+                            this.request_journal_date(next_sel, next_anchor, window, cx);
+                        });
+                    }),
+                    on_next_week: Box::new(move |window, cx| {
+                        v_next.update(cx, |this, cx| {
+                            let next_anchor = shift_week(this.journal.week_anchor, 1);
+                            let next_sel = shift_week(this.journal.selected_date, 1);
+                            this.request_journal_date(next_sel, next_anchor, window, cx);
+                        });
+                    }),
+                    on_select_date: Arc::new(move |date, window, cx| {
+                        v_date.update(cx, |this, cx| {
+                            let anchor = this.journal.week_anchor;
+                            this.request_journal_date(date, anchor, window, cx);
+                        });
+                    }),
+                    on_jump_today: Box::new(move |window, cx| {
+                        v_today.update(cx, |this, cx| {
+                            let today = Local::now().date_naive();
+                            this.request_journal_date(today, today, window, cx);
+                        });
+                    }),
+                    on_create_journal: Box::new(move |window, cx| {
+                        v_create.update(cx, |this, cx| {
+                            this.create_active_journal(window, cx);
+                        });
+                    }),
+                    on_select_mood: Arc::new(move |score, window, cx| {
+                        v_mood.update(cx, |this, cx| {
+                            this.set_journal_mood(score, window, cx);
+                        });
+                    }),
+                    on_toggle_favorite_default: Box::new(move |window, cx| {
+                        v_fav_def.update(cx, |this, cx| {
+                            if this.journal_note.is_none() {
+                                this.create_active_journal(window, cx);
+                            }
+                            let base = journal_base_folder(&cx.global::<Config>().sync);
+                            let path = journal_file_path(&base, this.journal.selected_date);
+                            cx.update_global::<Config, _>(|cfg, _| {
+                                toggle_favorite_in_category(&mut cfg.favorite_categories, None, &path);
+                                cfg.persist();
+                            });
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_favorite_picker: Box::new(move |_, cx| {
+                        v_fav_pick.update(cx, |this, cx| {
+                            this.journal.fav_picker_open = !this.journal.fav_picker_open;
+                            cx.notify();
+                        });
+                    }),
+                    on_toggle_favorite_category: Arc::new(move |cat_name, window, cx| {
+                        v_fav_cat.update(cx, |this, cx| {
+                            if this.journal_note.is_none() {
+                                this.create_active_journal(window, cx);
+                            }
+                            let base = journal_base_folder(&cx.global::<Config>().sync);
+                            let path = journal_file_path(&base, this.journal.selected_date);
+                            cx.update_global::<Config, _>(|cfg, _| {
+                                toggle_favorite_in_category(
+                                    &mut cfg.favorite_categories,
+                                    Some(&cat_name),
+                                    &path,
+                                );
+                                cfg.persist();
+                            });
+                            cx.notify();
+                        });
+                    }),
+                },
+            )
+        } else {
+            self.editor.clone().into_any_element()
+        };
+
+        root = root
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .child(sidebar_el)
+                    .child(main_pane),
+            )
+            .child(status_bar);
+
+        if let Some(modal) = self.pending_modal.clone() {
+            let view = view_handle.clone();
+            let modal_el = match modal {
+                PendingModal::CloseDirtyTab {
+                    tab_id,
+                    title,
+                    close_window_after,
+                } => {
+                    let v1 = view.clone();
+                    let v2 = view.clone();
+                    let v3 = view;
+                    confirm_modal(
+                        format!("Save changes to \"{title}\"?"),
+                        "Your unsaved Markdown edits will be lost if you close without saving."
+                            .to_owned(),
+                        "Save",
+                        "Don't Save",
+                        &theme,
+                        move |window, cx| {
+                            v1.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                this.save_tab(tab_id, false, close_window_after, window, cx);
+                            });
+                        },
+                        move |window, cx| {
+                            v2.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                this.force_close_tab(tab_id, close_window_after, window, cx);
+                            });
+                        },
+                        move |_, cx| {
+                            v3.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }
+                PendingModal::OverwriteModified { tab_id, path } => {
+                    let v1 = view.clone();
+                    let v2 = view.clone();
+                    let v3 = view;
+                    confirm_modal(
+                        "File changed on disk".to_owned(),
+                        format!(
+                            "\"{}\" was modified externally. Overwrite it with your current Note?",
+                            path.display()
+                        ),
+                        "Overwrite",
+                        "Cancel",
+                        &theme,
+                        move |window, cx| {
+                            v1.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                this.save_tab(tab_id, true, false, window, cx);
+                            });
+                        },
+                        move |_, cx| {
+                            v2.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                cx.notify();
+                            });
+                        },
+                        move |_, cx| {
+                            v3.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }
+                PendingModal::ClosingSync => {
+                    let v_cancel = view;
+                    confirm_modal(
+                        "Syncing before closing…".to_owned(),
+                        "Pushing your saved notes to GitHub before shutting down.".to_owned(),
+                        "Syncing…",
+                        "Cancel",
+                        &theme,
+                        |_, _| {},
+                        move |_, cx| {
+                            v_cancel.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                cx.notify();
+                            });
+                        },
+                        |_, _| {},
+                    )
+                }
+                PendingModal::CloseOfflinePrompt { reason } => {
+                    let v_retry = view.clone();
+                    let v_offline = view.clone();
+                    let v_cancel = view;
+                    confirm_modal(
+                        "Could not sync to GitHub".to_owned(),
+                        format!(
+                            "{reason} Your commit is saved locally and will sync automatically once internet returns."
+                        ),
+                        "Retry Sync",
+                        "Close Offline",
+                        &theme,
+                        move |window, cx| {
+                            v_retry.update(cx, |this, cx| {
+                                this.start_close_sync_flush(window, cx);
+                            });
+                        },
+                        move |window, cx| {
+                            v_offline.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                this.close_sync_bypassed = true;
+                                this.allow_close = true;
+                                window.remove_window();
+                                cx.notify();
+                            });
+                        },
+                        move |_, cx| {
+                            v_cancel.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }
+                PendingModal::EmptyJournalPrompt {
+                    target_date,
+                    target_week_anchor,
+                } => {
+                    let v_save = view.clone();
+                    let v_discard = view.clone();
+                    let v_cancel = view;
+                    confirm_modal(
+                        "Empty daily journal".to_owned(),
+                        "No notes or mood were added for this date. Save it anyway or discard it?"
+                            .to_owned(),
+                        "Save",
+                        "Discard",
+                        &theme,
+                        move |window, cx| {
+                            v_save.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                this.journal_explicitly_kept = true;
+                                this.write_active_journal_file(true, cx);
+                                this.journal.week_anchor = target_week_anchor;
+                                this.load_journal_for_date(target_date, window, cx);
+                            });
+                        },
+                        move |window, cx| {
+                            v_discard.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                let base = journal_base_folder(&cx.global::<Config>().sync);
+                                let _ = discard_empty_journal(&base, this.journal.selected_date);
+                                this.journal_note = None;
+                                this.journal_editor = None;
+                                this.journal_mood = None;
+                                this.refresh_sidebar_entries(cx);
+                                this.journal.week_anchor = target_week_anchor;
+                                this.load_journal_for_date(target_date, window, cx);
+                            });
+                        },
+                        move |_, cx| {
+                            v_cancel.update(cx, |this, cx| {
+                                this.pending_modal = None;
+                                cx.notify();
+                            });
+                        },
+                    )
+                }
+            };
+            root = root.child(modal_el);
+        }
+
+        if let Some(modal_state) = &self.sync_modal {
+            let sync_cfg = &cx.global::<Config>().sync;
+            let v_folder = view_handle.clone();
+            let v_select = view_handle.clone();
+            let v_paste = view_handle.clone();
+            let v_toggle = view_handle.clone();
+            let v_oauth = view_handle.clone();
+            let v_pat = view_handle.clone();
+            let v_sync = view_handle.clone();
+            let v_disc = view_handle.clone();
+            let v_close = view_handle.clone();
+            let v_key = view_handle;
+
+            let actions = SyncModalActions {
+                on_choose_folder: Box::new(move |_window, cx| {
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some("Choose local SyncFolder".into()),
+                    });
+                    let view = v_folder.clone();
+                    cx.spawn(async move |cx| {
+                        if let Ok(Ok(Some(paths))) = rx.await
+                            && let Some(dir) = paths.into_iter().next()
+                        {
+                            view.update(cx, |this, cx| {
+                                if let Some(modal) = &mut this.sync_modal {
+                                    modal.sync_folder = dir;
+                                }
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                }),
+                on_select_field: Arc::new(move |field, window, cx| {
+                    v_select.update(cx, |this, cx| {
+                        if let Some(modal) = &mut this.sync_modal {
+                            modal.active_field = Some(field);
+                            window.focus(&modal.focus_handle, cx);
+                        }
+                        cx.notify();
+                    });
+                }),
+                on_paste_field: Arc::new(move |field, _window, cx| {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        let cleaned = text.trim().to_owned();
+                        v_paste.update(cx, |this, cx| {
+                            if let Some(modal) = &mut this.sync_modal {
+                                match field {
+                                    ModalField::RepoName => modal.repo_name = cleaned,
+                                    ModalField::ClientId => modal.client_id = cleaned,
+                                    ModalField::PatToken => modal.pat_input = cleaned,
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                }),
+                on_toggle_auth_mode: Box::new(move |_, cx| {
+                    v_toggle.update(cx, |this, cx| {
+                        if let Some(modal) = &mut this.sync_modal {
+                            modal.use_pat = !modal.use_pat;
+                            modal.error_message = None;
+                            modal.device_prompt = None;
+                        }
+                        cx.notify();
+                    });
+                }),
+                on_start_device_flow: Box::new(move |window, cx| {
+                    v_oauth.update(cx, |this, cx| this.start_device_flow_from_modal(window, cx));
+                }),
+                on_connect_pat: Box::new(move |window, cx| {
+                    v_pat.update(cx, |this, cx| this.connect_pat_from_modal(window, cx));
+                }),
+                on_sync_now: Box::new(move |window, cx| {
+                    v_sync.update(cx, |this, cx| this.trigger_manual_sync(window, cx));
+                }),
+                on_disconnect: Box::new(move |window, cx| {
+                    v_disc.update(cx, |this, cx| this.disconnect_from_modal(window, cx));
+                }),
+                on_close: Box::new(move |window, cx| {
+                    v_close.update(cx, |this, cx| this.close_sync_modal(window, cx));
+                }),
+                on_key_down: Box::new(move |event, window, cx| {
+                    cx.stop_propagation();
+                    v_key.update(cx, |this, cx| {
+                        if event.keystroke.key == "escape" {
+                            this.close_sync_modal(window, cx);
+                            return;
+                        }
+                        if let Some(modal) = &mut this.sync_modal
+                            && modal.handle_key_down(event)
+                        {
+                            cx.notify();
+                        }
+                    });
+                }),
+            };
+
+            root = root.child(render_sync_modal(
+                modal_state,
+                sync_cfg,
+                &self.sync_status,
+                &theme,
+                actions,
+            ));
+        }
+
+        root
+    }
+}

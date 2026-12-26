@@ -1,0 +1,26 @@
+[package]
+name = "notepad"
+version = "0.1.0"
+edition = "2024"
+description = "Cross-platform, file-first Markdown notepad with daily journals, folders, and private GitHub repo sync."
+license = "MIT"
+readme = "README.md"
+
+[dependencies]
+chrono = "0.4"
+dirs = "6.0"
+git2 = { version = "0.20", default-features = false, features = ["https", "vendored-libgit2"] }
+gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12" }
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service"] }
+pulldown-cmark = "0.13.6"
+ropey = "1.6.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.8"
+unicode-segmentation = "1.13"
+ureq = { version = "3.0", features = ["json"] }
+
+[dev-dependencies]
+tempfile = "3.27"

@@ -1,0 +1,32 @@
+# Rust build & debug artifacts
+/target/
+**/*.rs.bk
+*.pdb
+
+# Android / Gradle artifacts
+android/.gradle/
+android/build/
+android/**/build/
+android/local.properties
+android/.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+
+# Local env, secrets & temp note dumps
+.env
+.env.*
+!.env.example
+
+# Editor & OS files
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
