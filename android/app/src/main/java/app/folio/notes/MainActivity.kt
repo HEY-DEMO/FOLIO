@@ -11,13 +11,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -26,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -40,6 +48,8 @@ import app.folio.notes.ui.components.StatusBar
 import app.folio.notes.ui.components.SyncModalDialog
 import app.folio.notes.ui.components.ToastBanner
 import app.folio.notes.ui.components.TopTabBar
+import app.folio.notes.ui.relativeDisplayPath
+import app.folio.notes.ui.theme.FolioMaterialTheme
 import app.folio.notes.ui.theme.FolioPalette
 import kotlinx.coroutines.launch
 import uniffi.folio_ffi.FolioTextStats
@@ -119,186 +129,207 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
         }
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            SidebarDrawerContent(
-                palette = palette,
-                sidebar = state.sidebar,
-                syncFolderPath = state.syncFolderPath,
-                githubUsername = state.githubUsername,
-                syncStatus = state.syncStatus,
-                journalsActive = state.journalsActive,
-                activeNotePath = state.activeTab?.path,
-                searchQuery = state.searchQuery,
-                favoritesExpanded = state.favoritesExpanded,
-                foldersExpanded = state.foldersExpanded,
-                canGoBack = state.canGoBack,
-                canGoForward = state.canGoForward,
-                inlineMode = state.inlineInputMode,
-                inlineText = state.inlineInputText,
-                onCollapse = { scope.launch { drawerState.close() } },
-                onBack = { viewModel.goBack() },
-                onForward = { viewModel.goForward() },
-                onSearchChange = { viewModel.updateSearchQuery(it) },
-                onOpenSyncModal = {
-                    scope.launch { drawerState.close() }
-                    viewModel.openSyncModal()
-                },
-                onOpenJournals = {
-                    scope.launch { drawerState.close() }
-                    viewModel.openJournalsView()
-                },
-                onToggleFavorites = { viewModel.toggleFavoritesSection() },
-                onToggleFolders = { viewModel.toggleFoldersSection() },
-                onOpenNote = { path ->
-                    scope.launch { drawerState.close() }
-                    viewModel.openNotePath(path)
-                },
-                onToggleFavoriteInCat = { cat, path -> viewModel.toggleNoteFavorite(cat, path) },
-                onStartInline = { viewModel.startSidebarInlineInput(it) },
-                onInlineTextChange = { viewModel.updateSidebarInlineText(it) },
-                onCommitInline = { viewModel.commitSidebarInlineInput() },
-                onCancelInline = { viewModel.cancelSidebarInlineInput() },
-            )
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.bgChrome)
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
+    FolioMaterialTheme(palette = palette) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                SidebarDrawerContent(
+                    palette = palette,
+                    sidebar = state.sidebar,
+                    syncFolderPath = state.syncFolderPath,
+                    githubUsername = state.githubUsername,
+                    syncStatus = state.syncStatus,
+                    journalsActive = state.journalsActive,
+                    activeNotePath = state.activeTab?.path,
+                    searchQuery = state.searchQuery,
+                    favoritesExpanded = state.favoritesExpanded,
+                    foldersExpanded = state.foldersExpanded,
+                    canGoBack = state.canGoBack,
+                    canGoForward = state.canGoForward,
+                    inlineMode = state.inlineInputMode,
+                    inlineText = state.inlineInputText,
+                    onCollapse = { scope.launch { drawerState.close() } },
+                    onBack = { viewModel.goBack() },
+                    onForward = { viewModel.goForward() },
+                    onSearchChange = { viewModel.updateSearchQuery(it) },
+                    onOpenSyncModal = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openSyncModal()
+                    },
+                    onOpenJournals = {
+                        scope.launch { drawerState.close() }
+                        viewModel.openJournalsView()
+                    },
+                    onToggleFavorites = { viewModel.toggleFavoritesSection() },
+                    onToggleFolders = { viewModel.toggleFoldersSection() },
+                    onOpenNote = { path ->
+                        scope.launch { drawerState.close() }
+                        viewModel.openNotePath(path)
+                    },
+                    onToggleFavoriteInCat = { cat, path -> viewModel.toggleNoteFavorite(cat, path) },
+                    onStartInline = { viewModel.startSidebarInlineInput(it) },
+                    onInlineTextChange = { viewModel.updateSidebarInlineText(it) },
+                    onCommitInline = { viewModel.commitSidebarInlineInput() },
+                    onCancelInline = { viewModel.cancelSidebarInlineInput() },
+                )
+            },
         ) {
-            TopTabBar(
-                palette = palette,
-                tabs = state.tabs,
-                activeTabId = state.activeTabId,
-                journalsActive = state.journalsActive,
-                syncStatus = state.syncStatus,
-                onToggleSidebar = {
-                    scope.launch {
-                        if (drawerState.isOpen) drawerState.close() else drawerState.open()
+            val activeTab = state.activeTab
+            Scaffold(
+                containerColor = palette.bgCanvas,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                floatingActionButton = {
+                    if (!state.journalsActive && activeTab != null && activeTab.isDirty) {
+                        FloatingActionButton(
+                            onClick = { viewModel.saveActiveTab() },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = palette.accentPrimary,
+                            contentColor = if (palette.isDark) Color(0xFF0A111F) else Color.White,
+                            modifier = Modifier.padding(bottom = 28.dp),
+                        ) {
+                            Icon(Icons.Rounded.Save, contentDescription = "Save note")
+                        }
                     }
                 },
-                onOpenJournals = { viewModel.openJournalsView() },
-                onSelectTab = { viewModel.selectTab(it) },
-                onCloseTab = { viewModel.requestCloseTab(it) },
-                onNewNote = { viewModel.newScratchNote() },
-                onOpenSyncModal = { viewModel.openSyncModal() },
-                onToggleTheme = { viewModel.toggleTheme() },
-                onOpenExternalSaf = { openSafLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
-                onSaveActive = { viewModel.saveActiveTab() },
-                onExportSaf = {
-                    val suggested = state.activeTab?.title ?: "journal-${state.selectedDateIso}.md"
-                    exportSafLauncher.launch(suggested)
-                },
-                onSyncNow = { viewModel.triggerSyncNow() },
-            )
-
-            state.toastMessage?.let { msg ->
-                ToastBanner(message = msg, palette = palette, onDismiss = { viewModel.dismissToast() })
-            }
-
-            Box(modifier = Modifier.weight(1f)) {
-                val activeTab = state.activeTab
-                if (state.journalsActive || activeTab == null) {
-                    JournalPane(
+            ) { innerPadding ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(palette.bgChrome)
+                        .padding(innerPadding)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .imePadding(),
+                ) {
+                    TopTabBar(
                         palette = palette,
-                        selectedDateIso = state.selectedDateIso,
-                        weekDays = state.weekDays,
-                        journalState = state.journalState,
-                        journalValue = state.journalValue,
-                        journalSpans = state.journalSpans,
-                        favoriteCategories = state.sidebar.favoriteCategories,
-                        favPickerOpen = state.favPickerOpen,
-                        onPrevWeek = { viewModel.shiftWeek(-1) },
-                        onNextWeek = { viewModel.shiftWeek(1) },
-                        onSelectDate = { viewModel.selectJournalDate(it) },
-                        onJumpToday = { viewModel.jumpToToday() },
-                        onCreateJournal = { viewModel.createDailyJournal() },
-                        onSelectMood = { viewModel.selectJournalMood(it) },
-                        onToggleFavoriteDefault = { viewModel.toggleJournalFavorite(null) },
-                        onToggleFavPicker = { viewModel.toggleFavPicker() },
-                        onToggleFavoriteCategory = { viewModel.toggleJournalFavorite(it) },
-                        onJournalTextChange = { viewModel.onJournalTextChanged(it) },
+                        tabs = state.tabs,
+                        activeTabId = state.activeTabId,
+                        journalsActive = state.journalsActive,
+                        syncStatus = state.syncStatus,
+                        onToggleSidebar = {
+                            scope.launch {
+                                if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                            }
+                        },
+                        onOpenJournals = { viewModel.openJournalsView() },
+                        onSelectTab = { viewModel.selectTab(it) },
+                        onCloseTab = { viewModel.requestCloseTab(it) },
+                        onNewNote = { viewModel.newScratchNote() },
+                        onOpenSyncModal = { viewModel.openSyncModal() },
+                        onToggleTheme = { viewModel.toggleTheme() },
+                        onOpenExternalSaf = { openSafLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
+                        onSaveActive = { viewModel.saveActiveTab() },
+                        onExportSaf = {
+                            val suggested = state.activeTab?.title ?: "journal-${state.selectedDateIso}.md"
+                            exportSafLauncher.launch(suggested)
+                        },
+                        onSyncNow = { viewModel.triggerSyncNow() },
                     )
-                } else {
-                    MarkdownEditorPane(
+
+                    state.toastMessage?.let { msg ->
+                        ToastBanner(message = msg, palette = palette, onDismiss = { viewModel.dismissToast() })
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (state.journalsActive || activeTab == null) {
+                            JournalPane(
+                                palette = palette,
+                                selectedDateIso = state.selectedDateIso,
+                                weekDays = state.weekDays,
+                                journalState = state.journalState,
+                                journalValue = state.journalValue,
+                                journalSpans = state.journalSpans,
+                                favoriteCategories = state.sidebar.favoriteCategories,
+                                favPickerOpen = state.favPickerOpen,
+                                onPrevWeek = { viewModel.shiftWeek(-1) },
+                                onNextWeek = { viewModel.shiftWeek(1) },
+                                onSelectDate = { viewModel.selectJournalDate(it) },
+                                onJumpToday = { viewModel.jumpToToday() },
+                                onCreateJournal = { viewModel.createDailyJournal() },
+                                onSelectMood = { viewModel.selectJournalMood(it) },
+                                onToggleFavoriteDefault = { viewModel.toggleJournalFavorite(null) },
+                                onToggleFavPicker = { viewModel.toggleFavPicker() },
+                                onToggleFavoriteCategory = { viewModel.toggleJournalFavorite(it) },
+                                onJournalTextChange = { viewModel.onJournalTextChanged(it) },
+                            )
+                        } else {
+                            MarkdownEditorPane(
+                                palette = palette,
+                                value = activeTab.value,
+                                spans = activeTab.spans,
+                                placeholder = "Write Markdown…",
+                                onValueChange = { viewModel.onActiveTabTextChanged(it) },
+                            )
+                        }
+                    }
+
+                    val (rawPath, isDirty, eol, stats) = if (!state.journalsActive && activeTab != null) {
+                        Tuple4(activeTab.path ?: activeTab.title, activeTab.isDirty, activeTab.lineEnding, activeTab.stats)
+                    } else {
+                        val js = state.journalState
+                        Tuple4(
+                            js?.filePath ?: "journals/${state.selectedDateIso}.md",
+                            false,
+                            "LF",
+                            state.journalStats,
+                        )
+                    }
+
+                    StatusBar(
                         palette = palette,
-                        value = activeTab.value,
-                        spans = activeTab.spans,
-                        placeholder = "Write Markdown…",
-                        onValueChange = { viewModel.onActiveTabTextChanged(it) },
+                        pathLabel = relativeDisplayPath(rawPath, state.syncFolderPath),
+                        isDirty = isDirty,
+                        lineEnding = eol,
+                        stats = stats,
+                        syncStatus = state.syncStatus,
+                        onClickSync = { viewModel.openSyncModal() },
                     )
                 }
             }
+        }
 
-            val (pathLabel, isDirty, eol, stats) = if (!state.journalsActive && state.activeTab != null) {
-                val tab = state.activeTab!!
-                Tuple4(tab.path ?: tab.title, tab.isDirty, tab.lineEnding, tab.stats)
-            } else {
-                val js = state.journalState
-                Tuple4(
-                    js?.filePath ?: "journals/${state.selectedDateIso}.md",
-                    false,
-                    "LF",
-                    state.journalStats,
-                )
-            }
-
-            StatusBar(
+        state.pendingModal?.let { modal ->
+            PendingConfirmDialog(
+                modal = modal,
                 palette = palette,
-                pathLabel = pathLabel,
-                isDirty = isDirty,
-                lineEnding = eol,
-                stats = stats,
-                syncStatus = state.syncStatus,
-                onClickSync = { viewModel.openSyncModal() },
+                onConfirmPositive = {
+                    when (modal) {
+                        is PendingModalUi.EmptyJournalPrompt -> viewModel.confirmEmptyJournalSave()
+                        is PendingModalUi.CloseDirtyTab -> {
+                            viewModel.dismissPendingModal()
+                            viewModel.saveActiveTab(force = false, closeAfter = true, targetTabId = modal.tabId)
+                        }
+                        is PendingModalUi.OverwriteModified -> {
+                            viewModel.dismissPendingModal()
+                            viewModel.saveActiveTab(force = true, closeAfter = false, targetTabId = modal.tabId)
+                        }
+                    }
+                },
+                onConfirmNegative = {
+                    when (modal) {
+                        is PendingModalUi.EmptyJournalPrompt -> viewModel.confirmEmptyJournalDiscard()
+                        is PendingModalUi.CloseDirtyTab -> viewModel.forceCloseTab(modal.tabId)
+                        is PendingModalUi.OverwriteModified -> viewModel.dismissPendingModal()
+                    }
+                },
+                onDismiss = { viewModel.dismissPendingModal() },
             )
         }
-    }
 
-    state.pendingModal?.let { modal ->
-        PendingConfirmDialog(
-            modal = modal,
-            palette = palette,
-            onConfirmPositive = {
-                when (modal) {
-                    is PendingModalUi.EmptyJournalPrompt -> viewModel.confirmEmptyJournalSave()
-                    is PendingModalUi.CloseDirtyTab -> {
-                        viewModel.dismissPendingModal()
-                        viewModel.saveActiveTab(force = false, closeAfter = true, targetTabId = modal.tabId)
-                    }
-                    is PendingModalUi.OverwriteModified -> {
-                        viewModel.dismissPendingModal()
-                        viewModel.saveActiveTab(force = true, closeAfter = false, targetTabId = modal.tabId)
-                    }
-                }
-            },
-            onConfirmNegative = {
-                when (modal) {
-                    is PendingModalUi.EmptyJournalPrompt -> viewModel.confirmEmptyJournalDiscard()
-                    is PendingModalUi.CloseDirtyTab -> viewModel.forceCloseTab(modal.tabId)
-                    is PendingModalUi.OverwriteModified -> viewModel.dismissPendingModal()
-                }
-            },
-            onDismiss = { viewModel.dismissPendingModal() },
-        )
-    }
-
-    state.syncModal?.let { syncModal ->
-        SyncModalDialog(
-            modal = syncModal,
-            palette = palette,
-            onUpdate = { viewModel.updateSyncModal(it) },
-            onStartDeviceLogin = { viewModel.startOAuthDeviceLogin() },
-            onConnectPat = { viewModel.connectWithPat() },
-            onSyncNow = { viewModel.triggerSyncNow() },
-            onDisconnect = { viewModel.disconnectGitHub() },
-            onDismiss = { viewModel.closeSyncModal() },
-        )
+        state.syncModal?.let { syncModal ->
+            SyncModalDialog(
+                modal = syncModal,
+                palette = palette,
+                onUpdate = { viewModel.updateSyncModal(it) },
+                onDiscoverRepos = { viewModel.discoverReposWithPat() },
+                onSelectRepo = { viewModel.selectDiscoveredRepo(it) },
+                onConnectPat = { viewModel.connectWithPat() },
+                onSyncNow = { viewModel.triggerSyncNow() },
+                onDisconnect = { viewModel.disconnectGitHub() },
+                onDismiss = { viewModel.closeSyncModal() },
+            )
+        }
     }
 }
 

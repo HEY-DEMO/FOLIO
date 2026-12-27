@@ -25,13 +25,10 @@ use folio_core::storage::credentials::TokenStore;
 use folio_core::storage::error::StorageError;
 use folio_core::storage::file_io::{read_note, write_note};
 use folio_core::storage::git_sync::is_markdown_path;
-use folio_core::storage::github_api::{
-    DEFAULT_GITHUB_OAUTH_CLIENT_ID, GitHubClient, UreqGitHubClient,
-};
+use folio_core::storage::github_api::{GitHubClient, UreqGitHubClient};
 use folio_core::storage::platform::canonical_path_key;
 use folio_core::sync::{
-    ConnectedAccount, DeviceLoginStep, SyncCoordinator, SyncCycleReport, SyncStatus,
-    is_path_in_sync_folder,
+    ConnectedAccount, SyncCoordinator, SyncCycleReport, SyncStatus, is_path_in_sync_folder,
 };
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -110,15 +107,13 @@ impl TokenStore for BridgeTokenStore {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum FolioAuthMode {
-    OAuthDeviceFlow,
     PersonalAccessToken,
 }
 
 impl From<AuthMode> for FolioAuthMode {
     fn from(mode: AuthMode) -> Self {
         match mode {
-            AuthMode::OAuthDeviceFlow => Self::OAuthDeviceFlow,
-            AuthMode::PersonalAccessToken => Self::PersonalAccessToken,
+            AuthMode::OAuthDeviceFlow | AuthMode::PersonalAccessToken => Self::PersonalAccessToken,
         }
     }
 }
@@ -198,7 +193,6 @@ pub struct FolioConfig {
     pub sync_folder_path: String,
     pub repo_name: String,
     pub github_username: Option<String>,
-    pub oauth_client_id: Option<String>,
     pub auth_mode: Option<FolioAuthMode>,
     pub favorite_categories: Vec<FolioFavoriteCategory>,
 }
@@ -279,15 +273,6 @@ pub struct FolioTextStats {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
-pub struct FolioDeviceCodePrompt {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_in_secs: u64,
-    pub interval_secs: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
 pub struct FolioConnectedAccount {
     pub username: String,
     pub repo_name: String,
@@ -297,13 +282,10 @@ pub struct FolioConnectedAccount {
     pub conflict_copies: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
-pub enum FolioDeviceLoginStep {
-    Pending,
-    SlowDown,
-    Expired,
-    AccessDenied,
-    Connected { account: FolioConnectedAccount },
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FolioRepoDiscovery {
+    pub owner: String,
+    pub repo_names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -555,10 +537,6 @@ impl FolioEngine {
         )
     }
 
-    pub fn default_oauth_client_id(&self) -> Option<String> {
-        DEFAULT_GITHUB_OAUTH_CLIENT_ID.map(ToOwned::to_owned)
-    }
-
     pub fn default_sync_repo_name(&self) -> String {
         DEFAULT_SYNC_REPO_NAME.to_owned()
     }
@@ -583,7 +561,6 @@ impl FolioEngine {
             sync_folder_path: path_to_string(&sync_folder_path),
             repo_name: cfg.sync.repo_name.clone(),
             github_username: cfg.sync.github_username.clone(),
-            oauth_client_id: cfg.sync.oauth_client_id.clone(),
             auth_mode: cfg.sync.auth_mode.map(Into::into),
             favorite_categories: to_ffi_categories(&cfg.favorite_categories),
         })
@@ -917,6 +894,14 @@ impl FolioEngine {
         }
     }
 
+    pub fn list_private_repos(&self, pat: String) -> Result<FolioRepoDiscovery, FolioFfiError> {
+        let (owner, repos) = self.coordinator.list_private_repos(&pat)?;
+        Ok(FolioRepoDiscovery {
+            owner,
+            repo_names: repos.into_iter().map(|r| r.name).collect(),
+        })
+    }
+
     pub fn connect_with_pat(
         &self,
         pat: String,
@@ -941,72 +926,6 @@ impl FolioEngine {
         cfg.sync.auth_mode = Some(account.auth_mode);
         self.save_stored_config(&cfg)?;
         Ok(map_connected_account(account))
-    }
-
-    pub fn start_device_login(
-        &self,
-        client_id: String,
-    ) -> Result<FolioDeviceCodePrompt, FolioFfiError> {
-        let effective = if client_id.trim().is_empty() {
-            DEFAULT_GITHUB_OAUTH_CLIENT_ID.unwrap_or("").to_owned()
-        } else {
-            client_id
-        };
-        let prompt = self.coordinator.start_device_login(&effective)?;
-        Ok(FolioDeviceCodePrompt {
-            device_code: prompt.device_code,
-            user_code: prompt.user_code,
-            verification_uri: prompt.verification_uri,
-            expires_in_secs: prompt.expires_in_secs,
-            interval_secs: prompt.interval_secs,
-        })
-    }
-
-    pub fn poll_and_connect_device_login(
-        &self,
-        client_id: String,
-        device_code: String,
-        repo_name: String,
-    ) -> Result<FolioDeviceLoginStep, FolioFfiError> {
-        let _guard = self.config_lock.lock().unwrap();
-        let mut cfg = self.load_stored_config()?;
-        let base = cfg
-            .sync
-            .sync_folder
-            .clone()
-            .unwrap_or_else(|| self.default_sync_folder());
-        let effective = if client_id.trim().is_empty() {
-            DEFAULT_GITHUB_OAUTH_CLIENT_ID.unwrap_or("").to_owned()
-        } else {
-            client_id
-        };
-        let repo = if repo_name.trim().is_empty() {
-            DEFAULT_SYNC_REPO_NAME
-        } else {
-            repo_name.trim()
-        };
-        let step = self
-            .coordinator
-            .poll_and_connect_device_login(&effective, &device_code, &base, repo)?;
-        match step {
-            DeviceLoginStep::Pending => Ok(FolioDeviceLoginStep::Pending),
-            DeviceLoginStep::SlowDown => Ok(FolioDeviceLoginStep::SlowDown),
-            DeviceLoginStep::Expired => Ok(FolioDeviceLoginStep::Expired),
-            DeviceLoginStep::AccessDenied => Ok(FolioDeviceLoginStep::AccessDenied),
-            DeviceLoginStep::Connected(acc) => {
-                cfg.sync.github_username = Some(acc.username.clone());
-                cfg.sync.repo_name = acc.repo_name.clone();
-                cfg.sync.sync_folder = Some(acc.sync_folder.clone());
-                cfg.sync.auth_mode = Some(acc.auth_mode);
-                if !effective.trim().is_empty() {
-                    cfg.sync.oauth_client_id = Some(effective.trim().to_owned());
-                }
-                self.save_stored_config(&cfg)?;
-                Ok(FolioDeviceLoginStep::Connected {
-                    account: map_connected_account(acc),
-                })
-            }
-        }
     }
 
     pub fn disconnect(&self) -> Result<(), FolioFfiError> {
@@ -1084,7 +1003,7 @@ fn _keep_duration_used(_d: Duration) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use folio_core::storage::github_api::{DeviceCodePrompt, DeviceTokenPoll, GitHubUser, RepoInfo};
+    use folio_core::storage::github_api::{GitHubUser, RepoInfo};
     use git2::Repository;
     use std::sync::Mutex;
 
@@ -1112,28 +1031,23 @@ mod tests {
     }
 
     impl GitHubClient for FakeGh {
-        fn start_device_flow(&self, _client_id: &str) -> Result<DeviceCodePrompt, StorageError> {
-            Ok(DeviceCodePrompt {
-                device_code: "d".to_owned(),
-                user_code: "U-123".to_owned(),
-                verification_uri: "https://github.com/login/device".to_owned(),
-                expires_in_secs: 600,
-                interval_secs: 5,
-            })
-        }
-        fn poll_device_token(
-            &self,
-            _client_id: &str,
-            _device_code: &str,
-        ) -> Result<DeviceTokenPoll, StorageError> {
-            Ok(DeviceTokenPoll::AccessToken("tok".to_owned()))
-        }
         fn get_authenticated_user(&self, _token: &str) -> Result<GitHubUser, StorageError> {
             Ok(GitHubUser {
                 login: "alice".to_owned(),
                 name: Some("Alice".to_owned()),
                 email: Some("alice@example.com".to_owned()),
             })
+        }
+        fn list_owner_private_repos(
+            &self,
+            _token: &str,
+        ) -> Result<Vec<folio_core::storage::github_api::RepoSummary>, StorageError> {
+            Ok(vec![folio_core::storage::github_api::RepoSummary {
+                name: "folio-notes".to_owned(),
+                full_name: "alice/folio-notes".to_owned(),
+                clone_url: self.remote_url.clone(),
+                private: true,
+            }])
         }
         fn ensure_private_repo(
             &self,
@@ -1225,6 +1139,10 @@ mod tests {
             remote_url: remote_dir.to_str().unwrap().to_owned(),
         });
         let engine = FolioEngine::with_github_client(app_dir.display().to_string(), tokens, gh);
+
+        let discovery = engine.list_private_repos("ghp_123".to_owned()).unwrap();
+        assert_eq!(discovery.owner, "alice");
+        assert_eq!(discovery.repo_names, vec!["folio-notes".to_owned()]);
 
         let acc = engine
             .connect_with_pat("ghp_123".to_owned(), "folio-notes".to_owned())

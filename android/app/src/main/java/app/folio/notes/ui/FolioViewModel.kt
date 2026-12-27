@@ -20,7 +20,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.folio_ffi.FolioAuthMode
-import uniffi.folio_ffi.FolioDeviceLoginStep
 import uniffi.folio_ffi.FolioEngine
 import uniffi.folio_ffi.FolioFavoriteCategory
 import uniffi.folio_ffi.FolioFfiException
@@ -113,16 +112,23 @@ data class SyncModalUi(
     val username: String?,
     val repoName: String,
     val syncFolderPath: String,
-    val clientId: String,
-    val usePatTab: Boolean,
     val patInput: String,
-    val userCode: String?,
-    val verificationUri: String?,
-    val deviceCode: String?,
+    val discoveredOwner: String?,
+    val accessibleRepos: List<String>,
     val authMode: FolioAuthMode?,
     val busy: Boolean,
     val errorMessage: String?,
 )
+
+internal fun relativeDisplayPath(fullPath: String, syncFolderPath: String): String {
+    val normFull = fullPath.replace('\\', '/')
+    val normBase = syncFolderPath.replace('\\', '/').trimEnd('/')
+    return if (normBase.isNotEmpty() && normFull.startsWith("$normBase/")) {
+        normFull.removePrefix("$normBase/")
+    } else {
+        normFull
+    }
+}
 
 data class FolioUiState(
     val darkMode: Boolean = true,
@@ -169,7 +175,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private var nextScratchNum = 1
     private var journalAutosaveJob: Job? = null
     private var debounceSyncJob: Job? = null
-    private var devicePollJob: Job? = null
     private var syncInFlight = false
     private var journalDirty = false
     private var journalSavedBody = ""
@@ -960,8 +965,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun openSyncModal() {
         viewModelScope.launch {
             val cfg = withContext(Dispatchers.IO) { engine.config() }
-            val defaultCid = withContext(Dispatchers.IO) { engine.defaultOauthClientId() } ?: ""
-            val clientId = cfg.oauthClientId ?: defaultCid
             val isConnected = cfg.githubUsername != null && withContext(Dispatchers.IO) { engine.hasStoredToken() }
             _state.update {
                 it.copy(
@@ -970,12 +973,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         username = cfg.githubUsername,
                         repoName = cfg.repoName,
                         syncFolderPath = cfg.syncFolderPath,
-                        clientId = clientId,
-                        usePatTab = clientId.isBlank(),
                         patInput = "",
-                        userCode = null,
-                        verificationUri = null,
-                        deviceCode = null,
+                        discoveredOwner = null,
+                        accessibleRepos = emptyList(),
                         authMode = cfg.authMode,
                         busy = false,
                         errorMessage = null,
@@ -986,7 +986,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSyncModal() {
-        devicePollJob?.cancel()
         _state.update { it.copy(syncModal = null) }
     }
 
@@ -994,64 +993,55 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { st -> st.syncModal?.let { st.copy(syncModal = transform(it)) } ?: st }
     }
 
-    fun startOAuthDeviceLogin() {
+    fun discoverReposWithPat() {
         val modal = _state.value.syncModal ?: return
+        val pat = modal.patInput.trim()
+        if (pat.isEmpty()) {
+            updateSyncModal { it.copy(errorMessage = "Enter a Personal Access Token first.") }
+            return
+        }
         updateSyncModal { it.copy(busy = true, errorMessage = null) }
         viewModelScope.launch {
             runCatching {
-                withContext(Dispatchers.IO) { engine.startDeviceLogin(modal.clientId) }
-            }.onSuccess { prompt ->
-                updateSyncModal {
-                    it.copy(
+                withContext(Dispatchers.IO) { engine.listPrivateRepos(pat) }
+            }.onSuccess { discovery ->
+                updateSyncModal { cur ->
+                    val repos = discovery.repoNames
+                    val updatedRepo = if (repos.isNotEmpty() && repos.none { it.equals(cur.repoName.trim(), ignoreCase = true) }) {
+                        repos.first()
+                    } else {
+                        cur.repoName
+                    }
+                    cur.copy(
                         busy = false,
-                        userCode = prompt.userCode,
-                        verificationUri = prompt.verificationUri,
-                        deviceCode = prompt.deviceCode,
+                        discoveredOwner = discovery.owner,
+                        accessibleRepos = repos,
+                        repoName = updatedRepo,
+                        errorMessage = null,
                     )
                 }
-                startDevicePollingLoop(modal.clientId, prompt.deviceCode, modal.repoName, prompt.intervalSecs.toLong())
+                val msg = if (discovery.repoNames.isEmpty()) {
+                    "No existing private repos found for @${discovery.owner}; connecting will create one."
+                } else {
+                    "Found ${discovery.repoNames.size} private repo(s) for @${discovery.owner}."
+                }
+                _state.update { it.copy(toastMessage = msg) }
             }.onFailure { err ->
                 updateSyncModal { it.copy(busy = false, errorMessage = err.message) }
             }
         }
     }
 
-    private fun startDevicePollingLoop(clientId: String, deviceCode: String, repoName: String, initialSecs: Long) {
-        devicePollJob?.cancel()
-        devicePollJob = viewModelScope.launch {
-            var intervalSecs = initialSecs.coerceAtLeast(5L)
-            while (isActive && _state.value.syncModal != null) {
-                delay(intervalSecs * 1000L)
-                val step = runCatching {
-                    withContext(Dispatchers.IO) {
-                        engine.pollAndConnectDeviceLogin(clientId, deviceCode, repoName)
-                    }
-                }.getOrElse { err ->
-                    updateSyncModal { it.copy(errorMessage = err.message) }
-                    return@launch
-                }
-                when (step) {
-                    is FolioDeviceLoginStep.Pending -> Unit
-                    is FolioDeviceLoginStep.SlowDown -> intervalSecs += 5L
-                    is FolioDeviceLoginStep.Expired -> {
-                        updateSyncModal { it.copy(deviceCode = null, userCode = null, errorMessage = "Device code expired; try again.") }
-                        return@launch
-                    }
-                    is FolioDeviceLoginStep.AccessDenied -> {
-                        updateSyncModal { it.copy(deviceCode = null, userCode = null, errorMessage = "Authorization denied on GitHub.") }
-                        return@launch
-                    }
-                    is FolioDeviceLoginStep.Connected -> {
-                        onConnectedAccount(step.account.username, step.account.repoName, step.account.authMode)
-                        return@launch
-                    }
-                }
-            }
-        }
+    fun selectDiscoveredRepo(repoName: String) {
+        updateSyncModal { it.copy(repoName = repoName, errorMessage = null) }
     }
 
     fun connectWithPat() {
         val modal = _state.value.syncModal ?: return
+        if (modal.patInput.trim().isEmpty()) {
+            updateSyncModal { it.copy(errorMessage = "Enter or paste your GitHub Personal Access Token.") }
+            return
+        }
         updateSyncModal { it.copy(busy = true, errorMessage = null) }
         viewModelScope.launch {
             runCatching {
@@ -1072,8 +1062,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 repoName = repoName,
                 authMode = mode,
                 patInput = "",
-                deviceCode = null,
-                userCode = null,
+                discoveredOwner = null,
+                accessibleRepos = emptyList(),
                 busy = false,
                 errorMessage = null,
             )

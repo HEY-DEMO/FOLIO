@@ -10,7 +10,7 @@ use folio::storage::config_store::{AuthMode, SyncConfig};
 use folio::storage::credentials::TokenStore;
 use folio::storage::error::StorageError;
 use folio::storage::file_io::{read_note, write_note};
-use folio::storage::github_api::{DeviceCodePrompt, DeviceTokenPoll, GitHubClient, GitHubUser, RepoInfo};
+use folio::storage::github_api::{GitHubClient, GitHubUser, RepoInfo, RepoSummary};
 
 #[derive(Default)]
 struct MemoryTokens {
@@ -37,18 +37,15 @@ struct StubGitHub {
 }
 
 impl GitHubClient for StubGitHub {
-    fn start_device_flow(&self, _client_id: &str) -> Result<DeviceCodePrompt, StorageError> {
-        unreachable!()
-    }
-    fn poll_device_token(&self, _client_id: &str, _device_code: &str) -> Result<DeviceTokenPoll, StorageError> {
-        unreachable!()
-    }
     fn get_authenticated_user(&self, _token: &str) -> Result<GitHubUser, StorageError> {
         Ok(GitHubUser {
             login: self.login.clone(),
             name: Some(self.login.clone()),
             email: Some(format!("{}@users.noreply.github.com", self.login)),
         })
+    }
+    fn list_owner_private_repos(&self, _token: &str) -> Result<Vec<RepoSummary>, StorageError> {
+        Ok(Vec::new())
     }
     fn ensure_private_repo(&self, _token: &str, owner: &str, repo_name: &str) -> Result<RepoInfo, StorageError> {
         Ok(RepoInfo {

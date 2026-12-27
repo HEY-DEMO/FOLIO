@@ -1,15 +1,14 @@
 package app.folio.notes.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,21 +16,30 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +66,7 @@ private val MOOD_EMOJIS = listOf(
     5.toUByte() to "🤩",
 )
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JournalPane(
     palette: FolioPalette,
@@ -85,99 +93,119 @@ fun JournalPane(
             .fillMaxSize()
             .background(palette.bgCanvas),
     ) {
-        // Week Strip Header (Sun - Sat)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(palette.bgChrome)
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        // Material 3 Responsive Week Strip (Sun-Sat always fit with equal weight, no clipping)
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            color = palette.bgChrome,
+            tonalElevation = 0.dp,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onPrevWeek),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, contentDescription = "Previous week", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-            }
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                weekDays.forEach { day ->
-                    val isSelected = day.isoDate == selectedDateIso
-                    val bg = if (isSelected) palette.accentPrimary else palette.bgChrome
-                    val dayTextColor = if (isSelected) Color.White else if (day.isToday) palette.accentPrimary else palette.textPrimary
-                    val weekTextColor = if (isSelected) Color.White.copy(alpha = 0.85f) else palette.textSecondary
-                    Column(
-                        modifier = Modifier
-                            .width(46.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(bg)
-                            .clickable { onSelectDate(day.isoDate) }
-                            .padding(vertical = 5.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+            Column {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = onPrevWeek,
+                        modifier = Modifier.size(36.dp),
                     ) {
-                        Text(text = day.weekdayShort, color = weekTextColor, fontSize = 10.5.sp)
-                        Text(text = day.dayNum.toString(), color = dayTextColor, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-                        Spacer(modifier = Modifier.height(2.dp))
-                        if (day.hasJournal) {
-                            val moodEmoji = day.mood?.let { sc -> MOOD_EMOJIS.firstOrNull { it.first == sc }?.second }
-                            if (moodEmoji != null) {
-                                Text(text = moodEmoji, fontSize = 9.sp)
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(4.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isSelected) Color.White else palette.accentPrimary),
-                                )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = "Previous week",
+                            tint = palette.textSecondary,
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        weekDays.forEach { day ->
+                            val isSelected = day.isoDate == selectedDateIso
+                            val bg = when {
+                                isSelected -> palette.accentPrimary
+                                day.isToday -> palette.accentPrimary.copy(alpha = 0.12f)
+                                else -> Color.Transparent
                             }
-                        } else {
-                            Spacer(modifier = Modifier.height(4.dp))
+                            val dayColor = when {
+                                isSelected -> if (palette.isDark) Color(0xFF0A111F) else Color.White
+                                day.isToday -> palette.accentPrimary
+                                else -> palette.textPrimary
+                            }
+                            val weekColor = when {
+                                isSelected -> if (palette.isDark) Color(0xFF0A111F).copy(alpha = 0.8f) else Color.White.copy(alpha = 0.88f)
+                                else -> palette.textSecondary
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(bg)
+                                    .clickable { onSelectDate(day.isoDate) }
+                                    .padding(vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = day.weekdayShort,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = weekColor,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = day.dayNum.toString(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = if (isSelected || day.isToday) FontWeight.Bold else FontWeight.Medium,
+                                    color = dayColor,
+                                )
+                                Box(
+                                    modifier = Modifier.height(14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (day.hasJournal) {
+                                        val moodEmoji = day.mood?.let { sc -> MOOD_EMOJIS.firstOrNull { it.first == sc }?.second }
+                                        if (moodEmoji != null) {
+                                            Text(text = moodEmoji, fontSize = 10.sp)
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        if (isSelected) dayColor else palette.accentPrimary,
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
-                }
-            }
 
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable(onClick = onNextWeek),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, contentDescription = "Next week", tint = palette.textSecondary, modifier = Modifier.size(18.dp))
-            }
-
-            if (journalState?.isToday != true) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(palette.bgTabActive)
-                        .border(1.dp, palette.borderHairline, RoundedCornerShape(6.dp))
-                        .clickable(onClick = onJumpToday)
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                ) {
-                    Text(text = "Today", color = palette.accentPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    IconButton(
+                        onClick = onNextWeek,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Next week",
+                            tint = palette.textSecondary,
+                        )
+                    }
                 }
+                HorizontalDivider(thickness = 1.dp, color = palette.borderHairline)
             }
         }
-        HorizontalDivider(color = palette.borderHairline)
 
-        // Date heading + Mood selector + Favorite category picker
+        // Date Header + Favorite FilterChip + Dedicated Material Mood Pill Card
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -185,173 +213,197 @@ fun JournalPane(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = journalState?.heading ?: selectedDateIso,
+                        style = MaterialTheme.typography.headlineSmall,
                         color = palette.textPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
                     )
                     if (journalState?.isToday == true) {
-                        Text(
-                            text = "Today",
-                            color = palette.accentPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-
-                // Favorite button + category picker
-                val isFav = journalState?.isFavorited == true
-                val cats = journalState?.favoritedCategories.orEmpty()
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(palette.bgTabActive)
-                            .border(1.dp, palette.borderHairline, RoundedCornerShape(7.dp))
-                            .clickable(onClick = onToggleFavPicker)
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isFav) Icons.Outlined.Star else Icons.Outlined.StarBorder,
-                            contentDescription = "Favorite journal",
-                            tint = if (isFav) palette.accentPrimary else palette.textSecondary,
-                            modifier = Modifier.size(16.dp).clickable(onClick = onToggleFavoriteDefault),
-                        )
-                        Text(
-                            text = if (cats.isEmpty()) "Favorite" else cats.first(),
-                            color = if (isFav) palette.accentPrimary else palette.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = favPickerOpen,
-                        onDismissRequest = onToggleFavPicker,
-                        modifier = Modifier.background(palette.bgChrome),
-                    ) {
-                        val allCategoryNames = (listOf("Default") + favoriteCategories.map { it.name }).distinct()
-                        allCategoryNames.forEach { catName ->
-                            val selected = catName in cats
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = (if (selected) "✓ " else "   ") + catName,
-                                        color = if (selected) palette.accentPrimary else palette.textPrimary,
-                                        fontSize = 13.sp,
-                                    )
-                                },
-                                onClick = {
-                                    onToggleFavPicker()
-                                    onToggleFavoriteCategory(catName)
-                                },
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = palette.accentPrimary.copy(alpha = 0.14f),
+                        ) {
+                            Text(
+                                text = "Today",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.accentPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = onJumpToday,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "Jump Today",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accentPrimary,
                             )
                         }
                     }
                 }
+
+                val isFav = journalState?.isFavorited == true
+                val cats = journalState?.favoritedCategories.orEmpty()
+                FilterChip(
+                    selected = isFav,
+                    onClick = onToggleFavPicker,
+                    label = {
+                        Text(
+                            text = if (cats.isEmpty()) "Favorite" else cats.first(),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isFav) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = "Favorite journal",
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clickable(onClick = onToggleFavoriteDefault),
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = palette.bgChrome,
+                        labelColor = palette.textSecondary,
+                        iconColor = palette.textSecondary,
+                        selectedContainerColor = palette.accentPrimary.copy(alpha = 0.16f),
+                        selectedLabelColor = palette.accentPrimary,
+                        selectedLeadingIconColor = palette.accentPrimary,
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = isFav,
+                        borderColor = palette.borderHairline,
+                        selectedBorderColor = palette.accentPrimary,
+                    ),
+                )
             }
 
-            // Dedicated top Mood section (never duplicated in editor body)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            // Dedicated Material Mood Card (top-level metadata, synced via YAML frontmatter)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = palette.bgChrome,
+                border = BorderStroke(1.dp, palette.borderHairline),
             ) {
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.bgChrome)
-                        .border(1.dp, palette.borderHairline, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = "Mood",
+                        style = MaterialTheme.typography.labelLarge,
                         color = palette.textSecondary,
-                        fontSize = 11.5.sp,
-                        modifier = Modifier.padding(horizontal = 4.dp),
                     )
-                    MOOD_EMOJIS.forEach { (score, emoji) ->
-                        val active = journalState?.mood == score
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(if (active) palette.bgTabActive else Color.Transparent)
-                                .then(
-                                    if (active) Modifier.border(1.5.dp, palette.accentPrimary, RoundedCornerShape(6.dp))
-                                    else Modifier,
-                                )
-                                .clickable { onSelectMood(score) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(text = emoji, fontSize = 16.sp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MOOD_EMOJIS.forEach { (score, emoji) ->
+                            val active = journalState?.mood == score
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (active) palette.accentPrimary.copy(alpha = 0.18f) else Color.Transparent,
+                                    )
+                                    .then(
+                                        if (active) {
+                                            Modifier.border(
+                                                1.5.dp,
+                                                palette.accentPrimary,
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .clickable { onSelectMood(score) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(text = emoji, fontSize = 20.sp)
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Empty-state dashed card OR auto-saving Markdown editor
+        // Empty-state dashed Material card OR Markdown editor
         if (journalState?.exists != true) {
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 contentAlignment = Alignment.TopCenter,
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(210.dp)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .height(230.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(palette.bgChrome.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     val strokeColor = palette.borderHairline
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRoundRect(
                             color = strokeColor,
-                            cornerRadius = CornerRadius(12.dp.toPx()),
+                            cornerRadius = CornerRadius(20.dp.toPx()),
                             style = Stroke(
-                                width = 1.4.dp.toPx(),
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f),
+                                width = 1.5.dp.toPx(),
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f),
                             ),
                         )
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.padding(24.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(52.dp)
                                 .clip(CircleShape)
                                 .background(palette.bgTabActive),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Outlined.CalendarMonth, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(22.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null,
+                                tint = palette.accentPrimary,
+                                modifier = Modifier.size(26.dp),
+                            )
                         }
-                        Text(text = "No Journal", color = palette.textSecondary, fontSize = 14.sp)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(palette.accentPrimary)
-                                .clickable(onClick = onCreateJournal)
-                                .padding(horizontal = 18.dp, vertical = 9.dp),
+                        Text(
+                            text = "No Journal for ${journalState?.heading ?: selectedDateIso}",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = palette.textSecondary,
+                        )
+                        Button(
+                            onClick = onCreateJournal,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentPrimary,
+                                contentColor = if (palette.isDark) Color(0xFF0A111F) else Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                         ) {
                             Text(
                                 text = "Create Daily Journal",
-                                color = Color.White,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge,
                             )
                         }
                     }
@@ -366,6 +418,57 @@ fun JournalPane(
                 modifier = Modifier.weight(1f),
                 onValueChange = onJournalTextChange,
             )
+        }
+    }
+
+    if (favPickerOpen) {
+        val selectedCats = journalState?.favoritedCategories.orEmpty()
+        val allCategoryNames = (listOf("Default") + favoriteCategories.map { it.name }).distinct()
+        ModalBottomSheet(
+            onDismissRequest = onToggleFavPicker,
+            containerColor = palette.bgChrome,
+            contentColor = palette.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    text = "Favorite Categories",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                HorizontalDivider(color = palette.borderHairline)
+                allCategoryNames.forEach { catName ->
+                    val checked = catName in selectedCats
+                    ListItem(
+                        headlineContent = {
+                            Text(
+                                text = catName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (checked) palette.accentPrimary else palette.textPrimary,
+                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        trailingContent = {
+                            if (checked) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = palette.accentPrimary,
+                                )
+                            }
+                        },
+                        colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                        modifier = Modifier.clickable {
+                            onToggleFavPicker()
+                            onToggleFavoriteCategory(catName)
+                        },
+                    )
+                }
+            }
         }
     }
 }

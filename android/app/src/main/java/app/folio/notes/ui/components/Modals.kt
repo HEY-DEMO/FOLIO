@@ -1,44 +1,56 @@
 package app.folio.notes.ui.components
 
-import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.folio.notes.ui.PendingModalUi
 import app.folio.notes.ui.SyncModalUi
 import app.folio.notes.ui.theme.FolioPalette
+import java.io.File
 
 @Composable
 fun ToastBanner(
@@ -46,27 +58,37 @@ fun ToastBanner(
     palette: FolioPalette,
     onDismiss: () -> Unit,
 ) {
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .background(palette.bgTabActive)
-            .border(1.dp, palette.statusError.copy(alpha = 0.6f))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = palette.bgTabActive,
+        border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.45f)),
+        tonalElevation = 2.dp,
     ) {
-        Text(
-            text = message,
-            color = palette.textPrimary,
-            fontSize = 12.5.sp,
-            modifier = Modifier.weight(1f),
-        )
-        Icon(
-            imageVector = Icons.Outlined.Close,
-            contentDescription = "Dismiss",
-            tint = palette.textSecondary,
-            modifier = Modifier.size(16.dp).clickable(onClick = onDismiss),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textPrimary,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     }
 }
 
@@ -104,212 +126,284 @@ fun PendingConfirmDialog(
         containerColor = palette.bgChrome,
         titleContentColor = palette.textPrimary,
         textContentColor = palette.textSecondary,
-        title = { Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-        text = { Text(body, fontSize = 13.5.sp) },
+        shape = RoundedCornerShape(20.dp),
+        title = { Text(title, style = MaterialTheme.typography.titleMedium) },
+        text = { Text(body, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {
-            TextButton(onClick = onConfirmPositive) {
-                Text(posLabel, color = palette.accentPrimary, fontWeight = FontWeight.SemiBold)
+            Button(
+                onClick = onConfirmPositive,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accentPrimary,
+                    contentColor = if (palette.isDark) Color(0xFF0A111F) else Color.White,
+                ),
+            ) {
+                Text(posLabel, style = MaterialTheme.typography.labelLarge)
             }
         },
         dismissButton = {
-            Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (modal !is PendingModalUi.OverwriteModified) {
                     TextButton(onClick = onConfirmNegative) {
-                        Text(negLabel, color = palette.statusError)
+                        Text(negLabel, color = palette.statusError, style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 TextButton(onClick = onDismiss) {
-                    Text("Cancel", color = palette.textSecondary)
+                    Text("Cancel", color = palette.textSecondary, style = MaterialTheme.typography.labelLarge)
                 }
             }
         },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SyncModalDialog(
     modal: SyncModalUi,
     palette: FolioPalette,
     onUpdate: ((SyncModalUi) -> SyncModalUi) -> Unit,
-    onStartDeviceLogin: () -> Unit,
+    onDiscoverRepos: () -> Unit,
+    onSelectRepo: (String) -> Unit,
     onConnectPat: () -> Unit,
     onSyncNow: () -> Unit,
     onDisconnect: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    var showPat by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = palette.bgChrome,
         titleContentColor = palette.textPrimary,
         textContentColor = palette.textSecondary,
+        shape = RoundedCornerShape(20.dp),
         title = {
-            Text("GitHub Private Repo Sync", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = if (modal.isConnected) Icons.Rounded.CloudDone else Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = palette.accentPrimary,
+                )
+                Text("GitHub Private Sync", style = MaterialTheme.typography.titleMedium)
+            }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val folderLabel = File(modal.syncFolderPath).name.ifEmpty { "sync_repo" }
                 Text(
-                    text = "SyncFolder: ${modal.syncFolderPath}",
+                    text = "Local folder: $folderLabel",
+                    style = MaterialTheme.typography.labelMedium,
                     color = palette.textMuted,
-                    fontSize = 11.5.sp,
                 )
 
                 if (modal.isConnected) {
-                    Text(
-                        text = "Connected as @${modal.username ?: "user"} → ${modal.repoName}",
-                        color = palette.accentPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ModalActionButton("Sync Now", palette.accentPrimary, Color.White, onClick = onSyncNow)
-                        ModalActionButton("Disconnect", palette.bgTabActive, palette.statusError, onClick = onDisconnect)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = palette.bgTabActive,
+                        border = BorderStroke(1.dp, palette.borderHairline),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "@${modal.username ?: "user"}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.accentPrimary,
+                            )
+                            Text(
+                                text = "Private repository: ${modal.repoName}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onSyncNow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentPrimary,
+                                contentColor = if (palette.isDark) Color(0xFF0A111F) else Color.White,
+                            ),
+                        ) {
+                            Text("Sync Now", style = MaterialTheme.typography.labelLarge)
+                        }
+                        OutlinedButton(
+                            onClick = onDisconnect,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.statusError.copy(alpha = 0.6f)),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Disconnect", color = palette.statusError, style = MaterialTheme.typography.labelLarge)
+                        }
                     }
                 } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ModalTabChip("OAuth Device Flow", !modal.usePatTab, palette) {
-                            onUpdate { it.copy(usePatTab = false, errorMessage = null) }
-                        }
-                        ModalTabChip("Fine-Grained PAT", modal.usePatTab, palette) {
-                            onUpdate { it.copy(usePatTab = true, errorMessage = null) }
+                    Text(
+                        text = "Connect using a GitHub Personal Access Token. Existing private repos are reused automatically; new ones are created privately.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                    )
+
+                    OutlinedTextField(
+                        value = modal.repoName,
+                        onValueChange = { v -> onUpdate { it.copy(repoName = v) } },
+                        label = { Text("Private Repo Name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = palette.textPrimary,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = palette.bgCanvas,
+                            unfocusedContainerColor = palette.bgCanvas,
+                            focusedBorderColor = palette.accentPrimary,
+                            unfocusedBorderColor = palette.borderHairline,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    OutlinedTextField(
+                        value = modal.patInput,
+                        onValueChange = { v -> onUpdate { it.copy(patInput = v) } },
+                        label = { Text("Personal Access Token") },
+                        placeholder = { Text("ghp_… or github_pat_…", color = palette.textMuted) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            color = palette.textPrimary,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        visualTransformation = if (showPat) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPat = !showPat }) {
+                                Icon(
+                                    imageVector = if (showPat) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showPat) "Hide token" else "Show token",
+                                    tint = palette.textSecondary,
+                                )
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = palette.bgCanvas,
+                            unfocusedContainerColor = palette.bgCanvas,
+                            focusedBorderColor = palette.accentPrimary,
+                            unfocusedBorderColor = palette.borderHairline,
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    Text(
+                        text = "Fine-grained PATs need Administration (R/W) + Contents (R/W) to create a repo, or Contents (R/W) for an existing private repo.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted,
+                    )
+
+                    if (modal.accessibleRepos.isNotEmpty()) {
+                        Text(
+                            text = modal.discoveredOwner?.let { "Private repos for @$it:" } ?: "Detected private repos:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            modal.accessibleRepos.forEach { repo ->
+                                val selected = repo.equals(modal.repoName.trim(), ignoreCase = true)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = { onSelectRepo(repo) },
+                                    label = { Text(repo, style = MaterialTheme.typography.labelMedium) },
+                                    leadingIcon = if (selected) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                    } else {
+                                        null
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = palette.bgCanvas,
+                                        labelColor = palette.textPrimary,
+                                        selectedContainerColor = palette.accentPrimary.copy(alpha = 0.16f),
+                                        selectedLabelColor = palette.accentPrimary,
+                                        selectedLeadingIconColor = palette.accentPrimary,
+                                    ),
+                                )
+                            }
                         }
                     }
 
-                    ModalTextField(
-                        label = "Private Repo Name",
-                        value = modal.repoName,
-                        palette = palette,
-                        onValueChange = { v -> onUpdate { it.copy(repoName = v) } },
-                    )
-
-                    if (modal.usePatTab) {
-                        ModalTextField(
-                            label = "GitHub Personal Access Token",
-                            value = modal.patInput,
-                            palette = palette,
-                            secret = true,
-                            onValueChange = { v -> onUpdate { it.copy(patInput = v) } },
-                        )
-                        ModalActionButton(
-                            label = if (modal.busy) "Connecting…" else "Connect & Create Private Repo",
-                            bg = palette.accentPrimary,
-                            fg = Color.White,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { if (!modal.busy) onDiscoverRepos() },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, palette.borderHairline),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = if (modal.busy) " Checking" else " Find Repos",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textPrimary,
+                            )
+                        }
+                        Button(
                             onClick = { if (!modal.busy) onConnectPat() },
-                        )
-                    } else {
-                        ModalTextField(
-                            label = "OAuth Client ID",
-                            value = modal.clientId,
-                            palette = palette,
-                            onValueChange = { v -> onUpdate { it.copy(clientId = v) } },
-                        )
-                        if (modal.userCode != null && modal.verificationUri != null) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.bgCanvas)
-                                    .border(1.dp, palette.accentPrimary, RoundedCornerShape(8.dp))
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text("Enter code on GitHub:", color = palette.textSecondary, fontSize = 12.sp)
-                                Text(
-                                    text = modal.userCode,
-                                    color = palette.accentPrimary,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    ModalActionButton("Copy & Open GitHub", palette.accentPrimary, Color.White) {
-                                        clipboard.setText(AnnotatedString(modal.userCode))
-                                        runCatching {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(modal.verificationUri)))
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            ModalActionButton(
-                                label = if (modal.busy) "Requesting code…" else "Start GitHub Login",
-                                bg = palette.accentPrimary,
-                                fg = Color.White,
-                                onClick = { if (!modal.busy) onStartDeviceLogin() },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accentPrimary,
+                                contentColor = if (palette.isDark) Color(0xFF0A111F) else Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(
+                                text = if (modal.busy) "Connecting…" else "Connect",
+                                style = MaterialTheme.typography.labelLarge,
                             )
                         }
                     }
                 }
 
                 modal.errorMessage?.let { err ->
-                    Text(text = err, color = palette.statusError, fontSize = 12.sp)
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.statusError.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, palette.statusError.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.statusError,
+                            modifier = Modifier.padding(10.dp),
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textSecondary)
+                Text("Close", color = palette.textSecondary, style = MaterialTheme.typography.labelLarge)
             }
         },
     )
-}
-
-@Composable
-private fun ModalTabChip(label: String, active: Boolean, palette: FolioPalette, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) palette.bgTabActive else palette.bgCanvas)
-            .border(1.dp, if (active) palette.accentPrimary else palette.borderHairline, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-    ) {
-        Text(text = label, color = if (active) palette.textPrimary else palette.textSecondary, fontSize = 11.5.sp)
-    }
-}
-
-@Composable
-private fun ModalTextField(
-    label: String,
-    value: String,
-    palette: FolioPalette,
-    secret: Boolean = false,
-    onValueChange: (String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(text = label, color = palette.textSecondary, fontSize = 11.5.sp)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(6.dp))
-                .background(palette.bgCanvas)
-                .border(1.dp, palette.borderHairline, RoundedCornerShape(6.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.sp, fontFamily = FontFamily.Monospace),
-                cursorBrush = SolidColor(palette.accentPrimary),
-                visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun ModalActionButton(label: String, bg: Color, fg: Color, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(7.dp))
-            .background(bg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        Text(text = label, color = fg, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-    }
 }

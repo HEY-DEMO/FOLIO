@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::error::StorageError;
 
-pub const DEFAULT_SYNC_REPO_NAME: &str = "markdown-notepad-notes";
+pub const DEFAULT_SYNC_REPO_NAME: &str = "folio-notes";
 pub const DEFAULT_SYNC_DEBOUNCE_SECS: u64 = 45;
 pub const DEFAULT_FAVORITE_CATEGORY: &str = "Default";
 
@@ -143,7 +143,7 @@ mod tests {
         let path = dir.path().join("config.toml");
 
         let cfg = load_config_at(&path).unwrap();
-        assert_eq!(cfg.sync.repo_name, "markdown-notepad-notes");
+        assert_eq!(cfg.sync.repo_name, "folio-notes");
         assert_eq!(cfg.sync.sync_folder, None);
         assert!(cfg.dark_mode);
     }

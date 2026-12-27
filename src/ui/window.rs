@@ -20,8 +20,8 @@ use crate::app::sidebar::{
     scan_sync_folder_contents, toggle_favorite_in_category,
 };
 use crate::app::sync::{
-    DeviceLoginStep, PERIODIC_SYNC_INTERVAL, SyncCoordinator, SyncCycleReport, SyncStatus,
-    apply_pull_to_workspace, is_path_in_sync_folder, next_sync_interval,
+    PERIODIC_SYNC_INTERVAL, SyncCoordinator, SyncCycleReport, SyncStatus, apply_pull_to_workspace,
+    is_path_in_sync_folder, next_sync_interval,
 };
 use crate::app::theme::Theme;
 use crate::app::workspace::{TabId, WorkspaceState};
@@ -1100,7 +1100,6 @@ impl NotepadWindow {
     fn finish_modal_connection(
         &mut self,
         account: crate::app::sync::ConnectedAccount,
-        client_id_override: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1109,9 +1108,6 @@ impl NotepadWindow {
             cfg.sync.repo_name = account.repo_name.clone();
             cfg.sync.github_username = Some(account.username.clone());
             cfg.sync.auth_mode = Some(account.auth_mode);
-            if let Some(id) = client_id_override {
-                cfg.sync.oauth_client_id = Some(id);
-            }
             cfg.persist();
         });
         let report = SyncCycleReport {
@@ -1131,129 +1127,58 @@ impl NotepadWindow {
         cx.notify();
     }
 
-    fn start_device_flow_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn find_repos_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = &mut self.sync_modal else {
             return;
         };
-        let client_id = modal.client_id.trim().to_owned();
-        if client_id.is_empty() {
-            modal.error_message = Some(
-                "Enter a GitHub OAuth App Client ID or switch to a single-repo PAT below."
-                    .to_owned(),
-            );
+        let pat = modal.pat_input.trim().to_owned();
+        if pat.is_empty() {
+            modal.error_message = Some("Enter or paste your Personal Access Token first.".to_owned());
             cx.notify();
             return;
         }
-        let sync_folder = modal.sync_folder.clone();
-        let repo_name = if modal.repo_name.trim().is_empty() {
-            DEFAULT_SYNC_REPO_NAME.to_owned()
-        } else {
-            modal.repo_name.trim().to_owned()
-        };
         modal.busy = true;
         modal.error_message = None;
         cx.notify();
 
         let coord = self.sync_coordinator.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let coord_start = coord.clone();
-            let cid = client_id.clone();
-            let prompt_res = cx
+            let result = cx
                 .background_executor()
-                .spawn(async move { coord_start.start_device_login(&cid) })
+                .spawn(async move { coord.list_private_repos(&pat) })
                 .await;
 
-            let prompt = match prompt_res {
-                Ok(p) => p,
-                Err(err) => {
-                    let _ = this.update_in(cx, |this, _w, cx| {
-                        if let Some(modal) = &mut this.sync_modal {
-                            modal.busy = false;
-                            modal.error_message = Some(err.to_string());
+            let _ = this.update_in(cx, |this, _window, cx| match result {
+                Ok((owner, repos)) => {
+                    let names: Vec<String> = repos.into_iter().map(|r| r.name).collect();
+                    let found_count = names.len();
+                    if let Some(modal) = &mut this.sync_modal {
+                        modal.busy = false;
+                        modal.discovered_owner = Some(owner.clone());
+                        modal.accessible_repos = names.clone();
+                        if !names.is_empty()
+                            && !names
+                                .iter()
+                                .any(|r| r.eq_ignore_ascii_case(modal.repo_name.trim()))
+                        {
+                            modal.repo_name = names[0].clone();
                         }
-                        cx.notify();
+                    }
+                    this.toast_message = Some(if found_count == 0 {
+                        format!("No existing private repos found for @{owner}; connecting will create one.")
+                    } else {
+                        format!("Found {found_count} private repo(s) for @{owner}.")
                     });
-                    return;
+                    cx.notify();
                 }
-            };
-
-            let _ = this.update_in(cx, |this, _w, cx| {
-                if let Some(modal) = &mut this.sync_modal {
-                    modal.device_prompt = Some(prompt.clone());
+                Err(err) => {
+                    if let Some(modal) = &mut this.sync_modal {
+                        modal.busy = false;
+                        modal.error_message = Some(err.to_string());
+                    }
+                    cx.notify();
                 }
-                cx.notify();
             });
-
-            let mut interval_secs = prompt.interval_secs.max(5);
-            let deadline = std::time::Instant::now() + Duration::from_secs(prompt.expires_in_secs);
-
-            while std::time::Instant::now() < deadline {
-                cx.background_executor()
-                    .timer(Duration::from_secs(interval_secs))
-                    .await;
-
-                let still_open = this
-                    .update(cx, |this, _| this.sync_modal.is_some())
-                    .unwrap_or(false);
-                if !still_open {
-                    return;
-                }
-
-                let c = coord.clone();
-                let cid = client_id.clone();
-                let dc = prompt.device_code.clone();
-                let sf = sync_folder.clone();
-                let rn = repo_name.clone();
-                let step_res = cx
-                    .background_executor()
-                    .spawn(async move { c.poll_and_connect_device_login(&cid, &dc, &sf, &rn) })
-                    .await;
-
-                match step_res {
-                    Ok(DeviceLoginStep::Pending) => {}
-                    Ok(DeviceLoginStep::SlowDown) => {
-                        interval_secs += 5;
-                    }
-                    Ok(DeviceLoginStep::Expired) => {
-                        let _ = this.update_in(cx, |this, _w, cx| {
-                            if let Some(modal) = &mut this.sync_modal {
-                                modal.busy = false;
-                                modal.device_prompt = None;
-                                modal.error_message = Some("Device code expired; try again.".to_owned());
-                            }
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    Ok(DeviceLoginStep::AccessDenied) => {
-                        let _ = this.update_in(cx, |this, _w, cx| {
-                            if let Some(modal) = &mut this.sync_modal {
-                                modal.busy = false;
-                                modal.device_prompt = None;
-                                modal.error_message = Some("Authorization denied on GitHub.".to_owned());
-                            }
-                            cx.notify();
-                        });
-                        return;
-                    }
-                    Ok(DeviceLoginStep::Connected(account)) => {
-                        let _ = this.update_in(cx, |this, window, cx| {
-                            this.finish_modal_connection(account, Some(client_id.clone()), window, cx);
-                        });
-                        return;
-                    }
-                    Err(err) => {
-                        let _ = this.update_in(cx, |this, _w, cx| {
-                            if let Some(modal) = &mut this.sync_modal {
-                                modal.busy = false;
-                                modal.error_message = Some(err.to_string());
-                            }
-                            cx.notify();
-                        });
-                        return;
-                    }
-                }
-            }
         })
         .detach();
     }
@@ -1286,7 +1211,7 @@ impl NotepadWindow {
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(account) => this.finish_modal_connection(account, None, window, cx),
+                Ok(account) => this.finish_modal_connection(account, window, cx),
                 Err(err) => {
                     if let Some(modal) = &mut this.sync_modal {
                         modal.busy = false;
@@ -1935,8 +1860,8 @@ impl Render for NotepadWindow {
             let v_folder = view_handle.clone();
             let v_select = view_handle.clone();
             let v_paste = view_handle.clone();
-            let v_toggle = view_handle.clone();
-            let v_oauth = view_handle.clone();
+            let v_find = view_handle.clone();
+            let v_pick = view_handle.clone();
             let v_pat = view_handle.clone();
             let v_sync = view_handle.clone();
             let v_disc = view_handle.clone();
@@ -1982,7 +1907,6 @@ impl Render for NotepadWindow {
                             if let Some(modal) = &mut this.sync_modal {
                                 match field {
                                     ModalField::RepoName => modal.repo_name = cleaned,
-                                    ModalField::ClientId => modal.client_id = cleaned,
                                     ModalField::PatToken => modal.pat_input = cleaned,
                                 }
                             }
@@ -1990,18 +1914,17 @@ impl Render for NotepadWindow {
                         });
                     }
                 }),
-                on_toggle_auth_mode: Box::new(move |_, cx| {
-                    v_toggle.update(cx, |this, cx| {
+                on_find_repos: Box::new(move |window, cx| {
+                    v_find.update(cx, |this, cx| this.find_repos_from_modal(window, cx));
+                }),
+                on_pick_repo: Arc::new(move |repo_name, _window, cx| {
+                    v_pick.update(cx, |this, cx| {
                         if let Some(modal) = &mut this.sync_modal {
-                            modal.use_pat = !modal.use_pat;
+                            modal.repo_name = repo_name;
                             modal.error_message = None;
-                            modal.device_prompt = None;
                         }
                         cx.notify();
                     });
-                }),
-                on_start_device_flow: Box::new(move |window, cx| {
-                    v_oauth.update(cx, |this, cx| this.start_device_flow_from_modal(window, cx));
                 }),
                 on_connect_pat: Box::new(move |window, cx| {
                     v_pat.update(cx, |this, cx| this.connect_pat_from_modal(window, cx));

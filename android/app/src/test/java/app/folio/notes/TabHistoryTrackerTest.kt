@@ -1,6 +1,7 @@
 package app.folio.notes
 
 import app.folio.notes.ui.TabHistoryTracker
+import app.folio.notes.ui.relativeDisplayPath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -32,5 +33,23 @@ class TabHistoryTrackerTest {
         history.remove(1L)
         history.remove(2L)
         assertNull(history.goBack())
+    }
+
+    @Test
+    fun relativeDisplayPathStripsSyncFolderPrefix() {
+        assertEquals(
+            "journals/2026-12-27.md",
+            relativeDisplayPath(
+                "/data/user/0/app.folio.notes/files/folio_data/sync_repo/journals/2026-12-27.md",
+                "/data/user/0/app.folio.notes/files/folio_data/sync_repo",
+            ),
+        )
+        assertEquals(
+            "projects/roadmap.md",
+            relativeDisplayPath(
+                "C:\\Notes\\sync_repo\\projects\\roadmap.md",
+                "C:\\Notes\\sync_repo\\",
+            ),
+        )
     }
 }

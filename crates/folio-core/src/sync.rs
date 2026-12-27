@@ -13,7 +13,7 @@ use crate::storage::file_io::read_note;
 use crate::storage::git_sync::{
     PullOutcome, PushOutcome, commit_and_push, has_pending_sync, link_sync_folder, pull_and_merge,
 };
-use crate::storage::github_api::{DeviceCodePrompt, DeviceTokenPoll, GitHubClient, UreqGitHubClient};
+use crate::storage::github_api::{GitHubClient, RepoSummary, UreqGitHubClient};
 use crate::storage::platform::{canonical_path_key, default_line_ending};
 
 pub const PERIODIC_SYNC_INTERVAL: Duration = Duration::from_secs(60);
@@ -25,15 +25,6 @@ pub fn next_sync_interval(status: &SyncStatus) -> Option<Duration> {
         SyncStatus::OfflinePending => Some(OFFLINE_RETRY_INTERVAL),
         _ => Some(PERIODIC_SYNC_INTERVAL),
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceLoginStep {
-    Pending,
-    SlowDown,
-    Expired,
-    AccessDenied,
-    Connected(ConnectedAccount),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +207,21 @@ impl SyncCoordinator {
         })
     }
 
+    pub fn list_private_repos(
+        &self,
+        pat: &str,
+    ) -> Result<(String, Vec<RepoSummary>), StorageError> {
+        let trimmed = pat.trim();
+        if trimmed.is_empty() {
+            return Err(StorageError::Sync(
+                "personal access token cannot be empty".to_owned(),
+            ));
+        }
+        let user = self.github.get_authenticated_user(trimmed)?;
+        let repos = self.github.list_owner_private_repos(trimmed)?;
+        Ok((user.login, repos))
+    }
+
     pub fn connect_with_pat(
         &self,
         pat: &str,
@@ -224,43 +230,11 @@ impl SyncCoordinator {
     ) -> Result<ConnectedAccount, StorageError> {
         let trimmed = pat.trim();
         if trimmed.is_empty() {
-            return Err(StorageError::Sync("personal access token cannot be empty".to_owned()));
-        }
-        self.finish_connection(trimmed, sync_folder, repo_name, AuthMode::PersonalAccessToken)
-    }
-
-    pub fn start_device_login(&self, client_id: &str) -> Result<DeviceCodePrompt, StorageError> {
-        let trimmed = client_id.trim();
-        if trimmed.is_empty() {
             return Err(StorageError::Sync(
-                "GitHub OAuth client_id is not configured".to_owned(),
+                "personal access token cannot be empty".to_owned(),
             ));
         }
-        self.github.start_device_flow(trimmed)
-    }
-
-    pub fn poll_and_connect_device_login(
-        &self,
-        client_id: &str,
-        device_code: &str,
-        sync_folder: &Path,
-        repo_name: &str,
-    ) -> Result<DeviceLoginStep, StorageError> {
-        match self.github.poll_device_token(client_id.trim(), device_code)? {
-            DeviceTokenPoll::Pending => Ok(DeviceLoginStep::Pending),
-            DeviceTokenPoll::SlowDown => Ok(DeviceLoginStep::SlowDown),
-            DeviceTokenPoll::Expired => Ok(DeviceLoginStep::Expired),
-            DeviceTokenPoll::AccessDenied => Ok(DeviceLoginStep::AccessDenied),
-            DeviceTokenPoll::AccessToken(token) => {
-                let account = self.finish_connection(
-                    &token,
-                    sync_folder,
-                    repo_name,
-                    AuthMode::OAuthDeviceFlow,
-                )?;
-                Ok(DeviceLoginStep::Connected(account))
-            }
-        }
+        self.finish_connection(trimmed, sync_folder, repo_name, AuthMode::PersonalAccessToken)
     }
 
     pub fn disconnect(&self, config: &mut SyncConfig) -> Result<(), StorageError> {
@@ -374,7 +348,7 @@ impl SyncCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::github_api::{DeviceCodePrompt, DeviceTokenPoll, GitHubUser, RepoInfo};
+    use crate::storage::github_api::{GitHubUser, RepoInfo, RepoSummary};
     use git2::Repository;
     use std::fs;
     use std::sync::Mutex;
@@ -402,31 +376,9 @@ mod tests {
         remote_url: String,
         user_login: String,
         repo_created: bool,
-        poll_sequence: Mutex<Vec<DeviceTokenPoll>>,
     }
 
     impl GitHubClient for FakeGitHubClient {
-        fn start_device_flow(&self, _client_id: &str) -> Result<DeviceCodePrompt, StorageError> {
-            Ok(DeviceCodePrompt {
-                device_code: "dev-123".to_owned(),
-                user_code: "ABCD-1234".to_owned(),
-                verification_uri: "https://github.com/login/device".to_owned(),
-                expires_in_secs: 900,
-                interval_secs: 5,
-            })
-        }
-        fn poll_device_token(
-            &self,
-            _client_id: &str,
-            _device_code: &str,
-        ) -> Result<DeviceTokenPoll, StorageError> {
-            let mut seq = self.poll_sequence.lock().unwrap();
-            if seq.is_empty() {
-                Ok(DeviceTokenPoll::Pending)
-            } else {
-                Ok(seq.remove(0))
-            }
-        }
         fn get_authenticated_user(&self, token: &str) -> Result<GitHubUser, StorageError> {
             if token == "bad" {
                 return Err(StorageError::Sync("401 Unauthorized".to_owned()));
@@ -436,6 +388,14 @@ mod tests {
                 name: Some("Alice".to_owned()),
                 email: Some("alice@example.com".to_owned()),
             })
+        }
+        fn list_owner_private_repos(&self, _token: &str) -> Result<Vec<RepoSummary>, StorageError> {
+            Ok(vec![RepoSummary {
+                name: "folio-notes".to_owned(),
+                full_name: format!("{}/folio-notes", self.user_login),
+                clone_url: self.remote_url.clone(),
+                private: true,
+            }])
         }
         fn ensure_private_repo(
             &self,
@@ -467,12 +427,15 @@ mod tests {
             remote_url: remote_dir.to_str().unwrap().to_owned(),
             user_login: "alice".to_owned(),
             repo_created: true,
-            poll_sequence: Mutex::new(Vec::new()),
         });
         let coordinator = SyncCoordinator::new(github, tokens.clone());
 
+        let (owner, repos) = coordinator.list_private_repos("ghp_secret").unwrap();
+        assert_eq!(owner, "alice");
+        assert_eq!(repos[0].name, "folio-notes");
+
         let account = coordinator
-            .connect_with_pat("ghp_secret", &sync_folder, "markdown-notepad-notes")
+            .connect_with_pat("ghp_secret", &sync_folder, "folio-notes")
             .unwrap();
         assert_eq!(account.username, "alice");
         assert_eq!(account.auth_mode, AuthMode::PersonalAccessToken);
@@ -497,74 +460,6 @@ mod tests {
     }
 
     #[test]
-    fn device_login_handles_pending_slow_down_and_connects_on_token() {
-        let dir = tempfile::tempdir().unwrap();
-        let remote_dir = dir.path().join("remote.git");
-        let remote_repo = Repository::init_bare(&remote_dir).unwrap();
-        remote_repo.set_head("refs/heads/main").unwrap();
-        let sync_folder = dir.path().join("Notes");
-
-        let tokens = Arc::new(InMemoryTokenStore::default());
-        let github = Arc::new(FakeGitHubClient {
-            remote_url: remote_dir.to_str().unwrap().to_owned(),
-            user_login: "bob".to_owned(),
-            repo_created: false,
-            poll_sequence: Mutex::new(vec![
-                DeviceTokenPoll::Pending,
-                DeviceTokenPoll::SlowDown,
-                DeviceTokenPoll::AccessToken("gho_oauth_token".to_owned()),
-            ]),
-        });
-        let coordinator = SyncCoordinator::new(github, tokens.clone());
-
-        let prompt = coordinator.start_device_login("client-1").unwrap();
-        assert_eq!(prompt.user_code, "ABCD-1234");
-
-        assert_eq!(
-            coordinator
-                .poll_and_connect_device_login(
-                    "client-1",
-                    &prompt.device_code,
-                    &sync_folder,
-                    "markdown-notepad-notes",
-                )
-                .unwrap(),
-            DeviceLoginStep::Pending
-        );
-        assert_eq!(
-            coordinator
-                .poll_and_connect_device_login(
-                    "client-1",
-                    &prompt.device_code,
-                    &sync_folder,
-                    "markdown-notepad-notes",
-                )
-                .unwrap(),
-            DeviceLoginStep::SlowDown
-        );
-
-        let connected = coordinator
-            .poll_and_connect_device_login(
-                "client-1",
-                &prompt.device_code,
-                &sync_folder,
-                "markdown-notepad-notes",
-            )
-            .unwrap();
-        match connected {
-            DeviceLoginStep::Connected(acc) => {
-                assert_eq!(acc.username, "bob");
-                assert_eq!(acc.auth_mode, AuthMode::OAuthDeviceFlow);
-            }
-            other => panic!("expected Connected, got {other:?}"),
-        }
-        assert_eq!(
-            tokens.get_token().unwrap().as_deref(),
-            Some("gho_oauth_token")
-        );
-    }
-
-    #[test]
     fn debounced_sync_skips_clean_workspace_and_sync_now_pulls_and_pushes() {
         let dir = tempfile::tempdir().unwrap();
         let remote_dir = dir.path().join("remote.git");
@@ -577,16 +472,15 @@ mod tests {
             remote_url: remote_dir.to_str().unwrap().to_owned(),
             user_login: "alice".to_owned(),
             repo_created: true,
-            poll_sequence: Mutex::new(Vec::new()),
         });
         let coordinator = SyncCoordinator::new(github, tokens);
         coordinator
-            .connect_with_pat("ghp_a", &sync_folder, "markdown-notepad-notes")
+            .connect_with_pat("ghp_a", &sync_folder, "folio-notes")
             .unwrap();
 
         let cfg = SyncConfig {
             sync_folder: Some(sync_folder.clone()),
-            repo_name: "markdown-notepad-notes".to_owned(),
+            repo_name: "folio-notes".to_owned(),
             github_username: Some("alice".to_owned()),
             auth_mode: Some(AuthMode::PersonalAccessToken),
             ..SyncConfig::default()
@@ -648,7 +542,6 @@ mod tests {
             remote_url: remote_dir.to_str().unwrap().to_owned(),
             user_login: "alice".to_owned(),
             repo_created: false,
-            poll_sequence: Mutex::new(Vec::new()),
         });
         let coordinator = SyncCoordinator::new(github, tokens);
 
@@ -664,7 +557,7 @@ mod tests {
         repo.remote("origin", remote_dir.to_str().unwrap()).unwrap();
         let cfg = SyncConfig {
             sync_folder: Some(sync_folder.clone()),
-            repo_name: "markdown-notepad-notes".to_owned(),
+            repo_name: "folio-notes".to_owned(),
             github_username: Some("alice".to_owned()),
             auth_mode: Some(AuthMode::PersonalAccessToken),
             ..SyncConfig::default()

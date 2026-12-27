@@ -2,22 +2,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClipboardItem, ElementId, FocusHandle, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::app::journal::default_notes_folder;
 use crate::app::sync::SyncStatus;
 use crate::app::theme::Theme;
 use crate::storage::config_store::{DEFAULT_SYNC_REPO_NAME, SyncConfig};
-use crate::storage::github_api::{DEFAULT_GITHUB_OAUTH_CLIENT_ID, DeviceCodePrompt};
 
 use super::primitives::modal_button;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModalField {
     RepoName,
-    ClientId,
     PatToken,
 }
 
@@ -26,11 +24,10 @@ pub struct SyncModalState {
     pub focus_handle: FocusHandle,
     pub sync_folder: PathBuf,
     pub repo_name: String,
-    pub client_id: String,
     pub pat_input: String,
-    pub use_pat: bool,
+    pub discovered_owner: Option<String>,
+    pub accessible_repos: Vec<String>,
     pub active_field: Option<ModalField>,
-    pub device_prompt: Option<DeviceCodePrompt>,
     pub busy: bool,
     pub error_message: Option<String>,
 }
@@ -48,15 +45,10 @@ impl SyncModalState {
             } else {
                 config.repo_name.clone()
             },
-            client_id: config
-                .oauth_client_id
-                .clone()
-                .or_else(|| DEFAULT_GITHUB_OAUTH_CLIENT_ID.map(ToOwned::to_owned))
-                .unwrap_or_default(),
             pat_input: String::new(),
-            use_pat: false,
-            active_field: None,
-            device_prompt: None,
+            discovered_owner: None,
+            accessible_repos: Vec::new(),
+            active_field: Some(ModalField::PatToken),
             busy: false,
             error_message: None,
         }
@@ -68,7 +60,6 @@ impl SyncModalState {
         };
         let target = match field {
             ModalField::RepoName => &mut self.repo_name,
-            ModalField::ClientId => &mut self.client_id,
             ModalField::PatToken => &mut self.pat_input,
         };
         if event.keystroke.key == "backspace" {
@@ -90,14 +81,15 @@ impl SyncModalState {
 
 pub type ModalActionCallback = Box<dyn Fn(&mut Window, &mut App)>;
 pub type ModalFieldCallback = Arc<dyn Fn(ModalField, &mut Window, &mut App)>;
+pub type ModalPickRepoCallback = Arc<dyn Fn(String, &mut Window, &mut App)>;
 pub type ModalKeyCallback = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 
 pub struct SyncModalActions {
     pub on_choose_folder: ModalActionCallback,
     pub on_select_field: ModalFieldCallback,
     pub on_paste_field: ModalFieldCallback,
-    pub on_toggle_auth_mode: ModalActionCallback,
-    pub on_start_device_flow: ModalActionCallback,
+    pub on_find_repos: ModalActionCallback,
+    pub on_pick_repo: ModalPickRepoCallback,
     pub on_connect_pat: ModalActionCallback,
     pub on_sync_now: ModalActionCallback,
     pub on_disconnect: ModalActionCallback,
@@ -107,7 +99,7 @@ pub struct SyncModalActions {
 
 fn masked_token(token: &str) -> String {
     if token.is_empty() {
-        "Paste fine-grained PAT (repo Contents: Read & write)".to_owned()
+        "Paste PAT (ghp_... or github_pat_...)".to_owned()
     } else {
         "•".repeat(token.chars().count().min(32))
     }
@@ -370,76 +362,82 @@ pub fn render_sync_modal(
             on_paste.clone(),
         ));
 
-        if state.use_pat {
-            card = card.child(editable_row(
+        card = card
+            .child(editable_row(
                 "field-pat-token",
                 "paste-pat-token",
-                "Fine-Grained Personal Access Token",
+                "GitHub Personal Access Token",
                 masked_token(&state.pat_input),
                 state.active_field == Some(ModalField::PatToken),
                 ModalField::PatToken,
                 theme,
-                on_select.clone(),
-                on_paste.clone(),
-            ));
-        } else {
-            let client_display = if state.client_id.is_empty() {
-                "Enter or paste GitHub OAuth App Client ID".to_owned()
-            } else {
-                state.client_id.clone()
-            };
-            card = card.child(editable_row(
-                "field-client-id",
-                "paste-client-id",
-                "GitHub OAuth App Client ID",
-                client_display,
-                state.active_field == Some(ModalField::ClientId),
-                ModalField::ClientId,
-                theme,
                 on_select,
                 on_paste,
-            ));
+            ))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.text_secondary)
+                    .child(
+                        "Uses an existing private repo if found, otherwise creates one privately. \
+                        Fine-grained PATs need Administration (Read & write) to create repos, or \
+                        Contents (Read & write) for an existing repo.",
+                    ),
+            );
 
-            if let Some(prompt) = &state.device_prompt {
-                let code = prompt.user_code.clone();
-                let uri = prompt.verification_uri.clone();
-                card = card.child(
+        if !state.accessible_repos.is_empty() {
+            let pick_cb = actions.on_pick_repo;
+            let owner_label = state
+                .discovered_owner
+                .as_deref()
+                .map(|o| format!("Private repos for @{o}:"))
+                .unwrap_or_else(|| "Detected private repos:".to_owned());
+            let mut chips = div().flex().flex_wrap().gap(px(6.0));
+            for (idx, repo) in state.accessible_repos.iter().enumerate() {
+                let selected = repo.eq_ignore_ascii_case(state.repo_name.trim());
+                let repo_pick = repo.clone();
+                let cb = pick_cb.clone();
+                chips = chips.child(
                     div()
-                        .p(px(12.0))
-                        .rounded(px(8.0))
-                        .bg(theme.bg_canvas)
+                        .id(("pick-repo-chip", idx))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
                         .border_1()
-                        .border_color(theme.accent_primary)
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.text_secondary)
-                                .child("Enter this code on GitHub to authorize:"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(18.0))
-                                .text_color(theme.accent_primary)
-                                .child(code.clone()),
-                        )
-                        .child(modal_button(
-                            "copy-open-github",
-                            "Copy Code & Open GitHub",
-                            true,
-                            theme.accent_primary,
-                            theme.accent_primary,
-                            gpui::rgb(0x111115).into(),
-                            theme.accent_primary,
-                            move |_, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
-                                cx.open_url(&uri);
-                            },
-                        )),
+                        .border_color(if selected {
+                            theme.accent_primary
+                        } else {
+                            theme.border_hairline
+                        })
+                        .bg(if selected {
+                            theme.bg_tab_active
+                        } else {
+                            theme.bg_canvas
+                        })
+                        .text_size(px(11.5))
+                        .text_color(if selected {
+                            theme.accent_primary
+                        } else {
+                            theme.text_primary
+                        })
+                        .cursor_pointer()
+                        .on_click(move |_, w, cx| cb(repo_pick.clone(), w, cx))
+                        .child(repo.clone()),
                 );
             }
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_secondary)
+                            .child(owner_label),
+                    )
+                    .child(chips),
+            );
         }
 
         if let Some(err) = &state.error_message {
@@ -451,68 +449,47 @@ pub fn render_sync_modal(
             );
         }
 
-        let toggle_label = if state.use_pat {
-            "Use OAuth Device Login instead"
-        } else {
-            "Use a single-repo PAT instead"
-        };
-
-        card = card
-            .child(
-                div()
-                    .id("toggle-auth-mode")
-                    .text_size(px(12.0))
-                    .text_color(theme.accent_primary)
-                    .cursor_pointer()
-                    .on_click(move |_, w, cx| (actions.on_toggle_auth_mode)(w, cx))
-                    .child(toggle_label),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(6.0))
-                    .child(modal_button(
-                        "sync-cancel-btn",
-                        "Cancel",
-                        false,
-                        theme.bg_tab_active,
-                        hover,
-                        theme.text_secondary,
-                        theme.border_hairline,
-                        move |w, cx| (actions.on_close)(w, cx),
-                    ))
-                    .child(if state.use_pat {
-                        modal_button(
-                            "sync-connect-pat-btn",
-                            if state.busy { "Connecting…" } else { "Connect Token" },
-                            true,
-                            theme.accent_primary,
-                            theme.accent_primary,
-                            gpui::rgb(0x111115).into(),
-                            theme.accent_primary,
-                            move |w, cx| (actions.on_connect_pat)(w, cx),
-                        )
-                        .into_any_element()
+        card = card.child(
+            div()
+                .flex()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(6.0))
+                .child(modal_button(
+                    "sync-cancel-btn",
+                    "Cancel",
+                    false,
+                    theme.bg_tab_active,
+                    hover,
+                    theme.text_secondary,
+                    theme.border_hairline,
+                    move |w, cx| (actions.on_close)(w, cx),
+                ))
+                .child(modal_button(
+                    "sync-find-repos-btn",
+                    if state.busy { "Checking…" } else { "Find Repos" },
+                    false,
+                    theme.bg_tab_active,
+                    hover,
+                    theme.text_primary,
+                    theme.border_hairline,
+                    move |w, cx| (actions.on_find_repos)(w, cx),
+                ))
+                .child(modal_button(
+                    "sync-connect-pat-btn",
+                    if state.busy {
+                        "Connecting…"
                     } else {
-                        modal_button(
-                            "sync-connect-oauth-btn",
-                            if state.busy {
-                                "Waiting for GitHub…"
-                            } else {
-                                "Connect GitHub"
-                            },
-                            true,
-                            theme.accent_primary,
-                            theme.accent_primary,
-                            gpui::rgb(0x111115).into(),
-                            theme.accent_primary,
-                            move |w, cx| (actions.on_start_device_flow)(w, cx),
-                        )
-                        .into_any_element()
-                    }),
-            );
+                        "Connect Token"
+                    },
+                    true,
+                    theme.accent_primary,
+                    theme.accent_primary,
+                    gpui::rgb(0x111115).into(),
+                    theme.accent_primary,
+                    move |w, cx| (actions.on_connect_pat)(w, cx),
+                )),
+        );
     }
 
     div()

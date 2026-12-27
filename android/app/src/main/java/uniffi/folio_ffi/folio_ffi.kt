@@ -781,8 +781,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_default_favorite_category_name(
     ): Int
-    external fun uniffi_folio_ffi_checksum_method_folioengine_default_oauth_client_id(
-    ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_default_sync_repo_name(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_discard_empty_journal(
@@ -803,11 +801,11 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_launch_pull(
     ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_list_private_repos(
+    ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_load_journal(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_periodic_sync_step(
-    ): Int
-    external fun uniffi_folio_ffi_checksum_method_folioengine_poll_and_connect_device_login(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_read_note(
     ): Int
@@ -818,8 +816,6 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_folio_ffi_checksum_method_folioengine_set_dark_mode(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_shift_week(
-    ): Int
-    external fun uniffi_folio_ffi_checksum_method_folioengine_start_device_login(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_sync_debounced_if_dirty(
     ): Int
@@ -885,8 +881,6 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_default_favorite_category_name(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_folio_ffi_fn_method_folioengine_default_oauth_client_id(`ptr`: Long,uniffi_out_err: Pointer, 
-    ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_default_sync_repo_name(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_discard_empty_journal(`ptr`: Long,`isoDate`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -907,11 +901,11 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_folio_ffi_fn_method_folioengine_launch_pull(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_folio_ffi_fn_method_folioengine_list_private_repos(`ptr`: Long,`pat`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_load_journal(`ptr`: Long,`isoDate`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_periodic_sync_step(`ptr`: Long,uniffi_out_err: Pointer, 
-    ): RustBuffer.ByValue
-    external fun uniffi_folio_ffi_fn_method_folioengine_poll_and_connect_device_login(`ptr`: Long,`clientId`: RustBuffer.ByValue,`deviceCode`: RustBuffer.ByValue,`repoName`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_read_note(`ptr`: Long,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -922,8 +916,6 @@ internal object UniffiLib {
     external fun uniffi_folio_ffi_fn_method_folioengine_set_dark_mode(`ptr`: Long,`darkMode`: Byte,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_folio_ffi_fn_method_folioengine_shift_week(`ptr`: Long,`isoDate`: RustBuffer.ByValue,`deltaWeeks`: Int,uniffi_out_err: Pointer, 
-    ): RustBuffer.ByValue
-    external fun uniffi_folio_ffi_fn_method_folioengine_start_device_login(`ptr`: Long,`clientId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_sync_debounced_if_dirty(`ptr`: Long,`pendingLocal`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1081,9 +1073,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_default_favorite_category_name() and 0xFFFF) != 29383) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_default_oauth_client_id() and 0xFFFF) != 64259) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_default_sync_repo_name() and 0xFFFF) != 4778) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1114,13 +1103,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_launch_pull() and 0xFFFF) != 46748) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_list_private_repos() and 0xFFFF) != 48980) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_load_journal() and 0xFFFF) != 38091) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_periodic_sync_step() and 0xFFFF) != 2344) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_poll_and_connect_device_login() and 0xFFFF) != 24185) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_read_note() and 0xFFFF) != 36511) {
@@ -1136,9 +1125,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_shift_week() and 0xFFFF) != 52258) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_start_device_login() and 0xFFFF) != 45574) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_sync_debounced_if_dirty() and 0xFFFF) != 46290) {
@@ -1673,8 +1659,6 @@ public interface FolioEngineInterface {
     
     fun `defaultFavoriteCategoryName`(): kotlin.String
     
-    fun `defaultOauthClientId`(): kotlin.String?
-    
     fun `defaultSyncRepoName`(): kotlin.String
     
     fun `discardEmptyJournal`(`isoDate`: kotlin.String): kotlin.Boolean
@@ -1695,11 +1679,11 @@ public interface FolioEngineInterface {
     
     fun `launchPull`(): FolioSyncReport
     
+    fun `listPrivateRepos`(`pat`: kotlin.String): FolioRepoDiscovery
+    
     fun `loadJournal`(`isoDate`: kotlin.String): FolioJournalState
     
     fun `periodicSyncStep`(): FolioSyncReport?
-    
-    fun `pollAndConnectDeviceLogin`(`clientId`: kotlin.String, `deviceCode`: kotlin.String, `repoName`: kotlin.String): FolioDeviceLoginStep
     
     fun `readNote`(`path`: kotlin.String): FolioLoadedNote
     
@@ -1710,8 +1694,6 @@ public interface FolioEngineInterface {
     fun `setDarkMode`(`darkMode`: kotlin.Boolean)
     
     fun `shiftWeek`(`isoDate`: kotlin.String, `deltaWeeks`: kotlin.Int): kotlin.String
-    
-    fun `startDeviceLogin`(`clientId`: kotlin.String): FolioDeviceCodePrompt
     
     fun `syncDebouncedIfDirty`(`pendingLocal`: kotlin.Boolean): FolioSyncReport?
     
@@ -1949,19 +1931,6 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     }
     
 
-    override fun `defaultOauthClientId`(): kotlin.String? {
-            return FfiConverterOptionalString.lift(
-    callWithHandle {
-    uniffiRustCall() { _status ->
-    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_default_oauth_client_id(
-        it,
-        _status)
-}
-    }
-    )
-    }
-    
-
     override fun `defaultSyncRepoName`(): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -2105,6 +2074,21 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     
 
     
+    @Throws(FolioFfiException::class)override fun `listPrivateRepos`(`pat`: kotlin.String): FolioRepoDiscovery {
+            return FfiConverterTypeFolioRepoDiscovery.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FolioFfiException) { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_list_private_repos(
+        it,
+        
+        FfiConverterString.lower(`pat`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FolioFfiException::class)override fun `loadJournal`(`isoDate`: kotlin.String): FolioJournalState {
             return FfiConverterTypeFolioJournalState.lift(
     callWithHandle {
@@ -2127,23 +2111,6 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     UniffiLib.uniffi_folio_ffi_fn_method_folioengine_periodic_sync_step(
         it,
         _status)
-}
-    }
-    )
-    }
-    
-
-    
-    @Throws(FolioFfiException::class)override fun `pollAndConnectDeviceLogin`(`clientId`: kotlin.String, `deviceCode`: kotlin.String, `repoName`: kotlin.String): FolioDeviceLoginStep {
-            return FfiConverterTypeFolioDeviceLoginStep.lift(
-    callWithHandle {
-    uniffiRustCallWithError(FolioFfiException) { _status ->
-    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_poll_and_connect_device_login(
-        it,
-        
-        FfiConverterString.lower(`clientId`),
-        FfiConverterString.lower(`deviceCode`),
-        FfiConverterString.lower(`repoName`),_status)
 }
     }
     )
@@ -2222,21 +2189,6 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
         
         FfiConverterString.lower(`isoDate`),
         FfiConverterInt.lower(`deltaWeeks`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    @Throws(FolioFfiException::class)override fun `startDeviceLogin`(`clientId`: kotlin.String): FolioDeviceCodePrompt {
-            return FfiConverterTypeFolioDeviceCodePrompt.lift(
-    callWithHandle {
-    uniffiRustCallWithError(FolioFfiException) { _status ->
-    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_start_device_login(
-        it,
-        
-        FfiConverterString.lower(`clientId`),_status)
 }
     }
     )
@@ -2404,8 +2356,6 @@ data class FolioConfig (
     , 
     var `githubUsername`: kotlin.String?
     , 
-    var `oauthClientId`: kotlin.String?
-    , 
     var `authMode`: FolioAuthMode?
     , 
     var `favoriteCategories`: List<FolioFavoriteCategory>
@@ -2432,7 +2382,6 @@ public object FfiConverterTypeFolioConfig: FfiConverterRustBuffer<FolioConfig> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterOptionalString.read(buf),
-            FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeFolioAuthMode.read(buf),
             FfiConverterSequenceTypeFolioFavoriteCategory.read(buf),
         )
@@ -2446,7 +2395,6 @@ public object FfiConverterTypeFolioConfig: FfiConverterRustBuffer<FolioConfig> {
             FfiConverterString.allocationSize(value.`syncFolderPath`) +
             FfiConverterString.allocationSize(value.`repoName`) +
             FfiConverterOptionalString.allocationSize(value.`githubUsername`) +
-            FfiConverterOptionalString.allocationSize(value.`oauthClientId`) +
             FfiConverterOptionalTypeFolioAuthMode.allocationSize(value.`authMode`) +
             FfiConverterSequenceTypeFolioFavoriteCategory.allocationSize(value.`favoriteCategories`)
     )
@@ -2459,7 +2407,6 @@ public object FfiConverterTypeFolioConfig: FfiConverterRustBuffer<FolioConfig> {
             FfiConverterString.write(value.`syncFolderPath`, buf)
             FfiConverterString.write(value.`repoName`, buf)
             FfiConverterOptionalString.write(value.`githubUsername`, buf)
-            FfiConverterOptionalString.write(value.`oauthClientId`, buf)
             FfiConverterOptionalTypeFolioAuthMode.write(value.`authMode`, buf)
             FfiConverterSequenceTypeFolioFavoriteCategory.write(value.`favoriteCategories`, buf)
     }
@@ -2520,59 +2467,6 @@ public object FfiConverterTypeFolioConnectedAccount: FfiConverterRustBuffer<Foli
             FfiConverterTypeFolioAuthMode.write(value.`authMode`, buf)
             FfiConverterSequenceString.write(value.`updatedPaths`, buf)
             FfiConverterSequenceString.write(value.`conflictCopies`, buf)
-    }
-}
-
-
-
-data class FolioDeviceCodePrompt (
-    var `deviceCode`: kotlin.String
-    , 
-    var `userCode`: kotlin.String
-    , 
-    var `verificationUri`: kotlin.String
-    , 
-    var `expiresInSecs`: kotlin.ULong
-    , 
-    var `intervalSecs`: kotlin.ULong
-    
-){
-    
-
-    
-
-    
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeFolioDeviceCodePrompt: FfiConverterRustBuffer<FolioDeviceCodePrompt> {
-    override fun read(buf: ByteBuffer): FolioDeviceCodePrompt {
-        return FolioDeviceCodePrompt(
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterString.read(buf),
-            FfiConverterULong.read(buf),
-            FfiConverterULong.read(buf),
-        )
-    }
-
-    override fun allocationSize(value: FolioDeviceCodePrompt) = (
-            FfiConverterString.allocationSize(value.`deviceCode`) +
-            FfiConverterString.allocationSize(value.`userCode`) +
-            FfiConverterString.allocationSize(value.`verificationUri`) +
-            FfiConverterULong.allocationSize(value.`expiresInSecs`) +
-            FfiConverterULong.allocationSize(value.`intervalSecs`)
-    )
-
-    override fun write(value: FolioDeviceCodePrompt, buf: ByteBuffer) {
-            FfiConverterString.write(value.`deviceCode`, buf)
-            FfiConverterString.write(value.`userCode`, buf)
-            FfiConverterString.write(value.`verificationUri`, buf)
-            FfiConverterULong.write(value.`expiresInSecs`, buf)
-            FfiConverterULong.write(value.`intervalSecs`, buf)
     }
 }
 
@@ -2790,6 +2684,44 @@ public object FfiConverterTypeFolioLoadedNote: FfiConverterRustBuffer<FolioLoade
             FfiConverterString.write(value.`lineEnding`, buf)
             FfiConverterOptionalULong.write(value.`mtimeMs`, buf)
             FfiConverterBoolean.write(value.`inSyncFolder`, buf)
+    }
+}
+
+
+
+data class FolioRepoDiscovery (
+    var `owner`: kotlin.String
+    , 
+    var `repoNames`: List<kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolioRepoDiscovery: FfiConverterRustBuffer<FolioRepoDiscovery> {
+    override fun read(buf: ByteBuffer): FolioRepoDiscovery {
+        return FolioRepoDiscovery(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FolioRepoDiscovery) = (
+            FfiConverterString.allocationSize(value.`owner`) +
+            FfiConverterSequenceString.allocationSize(value.`repoNames`)
+    )
+
+    override fun write(value: FolioRepoDiscovery, buf: ByteBuffer) {
+            FfiConverterString.write(value.`owner`, buf)
+            FfiConverterSequenceString.write(value.`repoNames`, buf)
     }
 }
 
@@ -3111,7 +3043,6 @@ public object FfiConverterTypeFolioWriteResult: FfiConverterRustBuffer<FolioWrit
 
 enum class FolioAuthMode {
     
-    O_AUTH_DEVICE_FLOW,
     PERSONAL_ACCESS_TOKEN;
 
     
@@ -3135,121 +3066,6 @@ public object FfiConverterTypeFolioAuthMode: FfiConverterRustBuffer<FolioAuthMod
 
     override fun write(value: FolioAuthMode, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
-    }
-}
-
-
-
-
-
-sealed class FolioDeviceLoginStep {
-    
-    object Pending : FolioDeviceLoginStep()
-    
-    
-    object SlowDown : FolioDeviceLoginStep()
-    
-    
-    object Expired : FolioDeviceLoginStep()
-    
-    
-    object AccessDenied : FolioDeviceLoginStep()
-    
-    
-    data class Connected(
-        val `account`: uniffi.folio_ffi.FolioConnectedAccount) : FolioDeviceLoginStep()
-        
-    {
-        
-
-        companion object
-    }
-    
-
-    
-
-    
-    
-
-
-    companion object
-}
-
-/**
- * @suppress
- */
-public object FfiConverterTypeFolioDeviceLoginStep : FfiConverterRustBuffer<FolioDeviceLoginStep>{
-    override fun read(buf: ByteBuffer): FolioDeviceLoginStep {
-        return when(buf.getInt()) {
-            1 -> FolioDeviceLoginStep.Pending
-            2 -> FolioDeviceLoginStep.SlowDown
-            3 -> FolioDeviceLoginStep.Expired
-            4 -> FolioDeviceLoginStep.AccessDenied
-            5 -> FolioDeviceLoginStep.Connected(
-                FfiConverterTypeFolioConnectedAccount.read(buf),
-                )
-            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
-        }
-    }
-
-    override fun allocationSize(value: FolioDeviceLoginStep): ULong = when(value) {
-        is FolioDeviceLoginStep.Pending -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is FolioDeviceLoginStep.SlowDown -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is FolioDeviceLoginStep.Expired -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is FolioDeviceLoginStep.AccessDenied -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-            )
-        }
-        is FolioDeviceLoginStep.Connected -> {
-            // Add the size for the Int that specifies the variant plus the size needed for all fields
-            (
-                4UL
-                + FfiConverterTypeFolioConnectedAccount.allocationSize(value.`account`)
-            )
-        }
-    }
-
-    override fun write(value: FolioDeviceLoginStep, buf: ByteBuffer) {
-        when(value) {
-            is FolioDeviceLoginStep.Pending -> {
-                buf.putInt(1)
-                Unit
-            }
-            is FolioDeviceLoginStep.SlowDown -> {
-                buf.putInt(2)
-                Unit
-            }
-            is FolioDeviceLoginStep.Expired -> {
-                buf.putInt(3)
-                Unit
-            }
-            is FolioDeviceLoginStep.AccessDenied -> {
-                buf.putInt(4)
-                Unit
-            }
-            is FolioDeviceLoginStep.Connected -> {
-                buf.putInt(5)
-                FfiConverterTypeFolioConnectedAccount.write(value.`account`, buf)
-                Unit
-            }
-        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 }
 

@@ -15,8 +15,8 @@ A fast, file-first Markdown notepad built in Rust (`gpui`), featuring daily **Jo
 - **Collapsible Left Sidebar**: Smoothly slides open (`Ctrl+B` / `Cmd+B`) with `<` / `>` tab history navigation, full-text `Search`, custom **FavoriteCategory** groups (`Default` + user-created categories), and folder trees.
 - **Raw Markdown Editor**: Built on `ropey::Rope` (`TextBuffer`) and `pulldown-cmark` with undo/redo, `UTF-8` validation, `LF`/`CRLF` preservation, external disk modification checks, and dark/light `Theme` presets.
 - **Private GitHub Sync (`git2` over HTTPS)**:
-  - Connects via **GitHub OAuth Device Flow** or a **Fine-Grained Personal Access Token (PAT)** stored in the OS keyring (`keyring`).
-  - Automatically creates or links your private GitHub notes repository (`markdown-notepad-notes` by default).
+  - Connects via a **GitHub Personal Access Token (PAT)** stored in the OS keyring (`keyring` on desktop) or Android Keystore (`EncryptedSharedPreferences` on Android).
+  - Checks if your chosen private repository (`folio-notes` by default) already exists and links it, or creates it privately for you.
   - Syncs on launch, after saving, every 60 seconds (retrying every 20 seconds when offline), manually, and before window close.
   - Overlapping remote edits are saved safely as sibling **`ConflictCopy`** files (`<name>.conflict-<timestamp>.md`) without Git conflict markers.
 
@@ -52,24 +52,14 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs 
 cd android && ./gradlew assembleRelease
 ```
 
-### GitHub OAuth (Optional)
+### GitHub Sync Setup (PAT)
 
-Users can sign in with a **Fine-Grained Personal Access Token (PAT)** directly in the app's **GitHub Login / Sync** modal without any extra configuration.
+Open **GitHub Login / Sync** in the app and paste a **Personal Access Token (PAT)**:
 
-To enable one-click **GitHub OAuth Device Flow** at compile time, export your OAuth App's public Client ID before building:
+- To reuse an **existing private repository** (recommended `folio-notes`), grant repository `Contents: Read & write`.
+- To let FOLIO **automatically create** a new private repository for you, use a **Classic PAT (`repo` scope)** or a **Fine-Grained PAT** with Account **Administration: Read & write** and Repository **Contents: Read & write**.
 
-```bash
-# PowerShell
-$env:NOTEPAD_GITHUB_CLIENT_ID = "your_oauth_app_client_id"
-cargo build --release
-```
-
-```bash
-# macOS / Linux
-NOTEPAD_GITHUB_CLIENT_ID="your_oauth_app_client_id" cargo build --release
-```
-
-No OAuth secrets or tokens are ever stored in source control or `config.toml`; user tokens are saved exclusively in the OS credential manager.
+Tokens are never stored in `config.toml` — they are kept exclusively in your OS credential manager / Android Keystore.
 
 ## Testing
 

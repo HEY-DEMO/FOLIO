@@ -1,9 +1,15 @@
 package app.folio.notes.ui.theme
 
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -11,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.sp
 import uniffi.folio_ffi.FolioHighlightSpan
 import uniffi.folio_ffi.FolioTokenKind
 
@@ -180,4 +187,113 @@ class MarkdownVisualTransformation(
         }
         return TransformedText(styled, OffsetMapping.Identity)
     }
+}
+
+private val FolioTypography = Typography(
+    headlineSmall = TextStyle(
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.Bold,
+    ),
+    titleMedium = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    titleSmall = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        fontWeight = FontWeight.Normal,
+    ),
+    labelLarge = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.SemiBold,
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+    labelSmall = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        fontWeight = FontWeight.Medium,
+    ),
+)
+
+@Composable
+fun FolioMaterialTheme(
+    palette: FolioPalette,
+    content: @Composable () -> Unit,
+) {
+    val colorScheme = if (palette.isDark) {
+        darkColorScheme(
+            primary = palette.accentPrimary,
+            onPrimary = Color(0xFF0A111F),
+            primaryContainer = palette.accentPrimary.copy(alpha = 0.16f),
+            onPrimaryContainer = palette.accentPrimary,
+            secondary = palette.textSecondary,
+            onSecondary = palette.bgCanvas,
+            secondaryContainer = palette.bgTabActive,
+            onSecondaryContainer = palette.textPrimary,
+            background = palette.bgCanvas,
+            onBackground = palette.textPrimary,
+            surface = palette.bgCanvas,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.bgChrome,
+            onSurfaceVariant = palette.textSecondary,
+            surfaceContainerLowest = palette.bgCanvas,
+            surfaceContainerLow = palette.bgChrome,
+            surfaceContainer = palette.bgChrome,
+            surfaceContainerHigh = palette.bgTabActive,
+            surfaceContainerHighest = palette.bgTabHover,
+            outline = palette.borderHairline,
+            outlineVariant = palette.borderHairline,
+            error = palette.statusError,
+            onError = Color.White,
+        )
+    } else {
+        lightColorScheme(
+            primary = palette.accentPrimary,
+            onPrimary = Color.White,
+            primaryContainer = palette.accentPrimary.copy(alpha = 0.12f),
+            onPrimaryContainer = palette.accentPrimary,
+            secondary = palette.textSecondary,
+            onSecondary = Color.White,
+            secondaryContainer = palette.bgTabActive,
+            onSecondaryContainer = palette.textPrimary,
+            background = palette.bgCanvas,
+            onBackground = palette.textPrimary,
+            surface = palette.bgCanvas,
+            onSurface = palette.textPrimary,
+            surfaceVariant = palette.bgChrome,
+            onSurfaceVariant = palette.textSecondary,
+            surfaceContainerLowest = palette.bgCanvas,
+            surfaceContainerLow = palette.bgChrome,
+            surfaceContainer = palette.bgChrome,
+            surfaceContainerHigh = palette.bgTabActive,
+            surfaceContainerHighest = palette.bgTabHover,
+            outline = palette.borderHairline,
+            outlineVariant = palette.borderHairline,
+            error = palette.statusError,
+            onError = Color.White,
+        )
+    }
+
+    MaterialTheme(
+        colorScheme = colorScheme,
+        typography = FolioTypography,
+        content = content,
+    )
 }

@@ -196,8 +196,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binary
-        env:
-          NOTEPAD_GITHUB_CLIENT_ID: ${{ vars.NOTEPAD_GITHUB_CLIENT_ID }}
         run: cargo build -p folio --release --locked
 
       - name: Build Windows installer & portable archive
@@ -294,8 +292,6 @@ jobs:
           echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> "$GITHUB_ENV"
 
       - name: Build Rust jniLibs & regenerate UniFFI Kotlin bindings
-        env:
-          NOTEPAD_GITHUB_CLIENT_ID: ${{ vars.NOTEPAD_GITHUB_CLIENT_ID }}
         run: |
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build -p folio-ffi --release --locked
           cargo run -p folio-ffi --bin uniffi-bindgen --locked -- generate \

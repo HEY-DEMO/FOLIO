@@ -6,26 +6,6 @@ use ureq::Agent;
 
 use super::error::StorageError;
 
-pub const DEFAULT_GITHUB_OAUTH_CLIENT_ID: Option<&str> = option_env!("NOTEPAD_GITHUB_CLIENT_ID");
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceCodePrompt {
-    pub device_code: String,
-    pub user_code: String,
-    pub verification_uri: String,
-    pub expires_in_secs: u64,
-    pub interval_secs: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeviceTokenPoll {
-    Pending,
-    SlowDown,
-    AccessToken(String),
-    Expired,
-    AccessDenied,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GitHubUser {
     pub login: String,
@@ -40,15 +20,18 @@ pub struct RepoInfo {
     pub created: bool,
 }
 
-/// SDK-style boundary for GitHub OAuth Device Flow and one-time private repo setup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoSummary {
+    pub name: String,
+    pub full_name: String,
+    pub clone_url: String,
+    pub private: bool,
+}
+
+/// SDK-style boundary for GitHub PAT authentication, repo discovery, and private repo creation.
 pub trait GitHubClient: Send + Sync {
-    fn start_device_flow(&self, client_id: &str) -> Result<DeviceCodePrompt, StorageError>;
-    fn poll_device_token(
-        &self,
-        client_id: &str,
-        device_code: &str,
-    ) -> Result<DeviceTokenPoll, StorageError>;
     fn get_authenticated_user(&self, token: &str) -> Result<GitHubUser, StorageError>;
+    fn list_owner_private_repos(&self, token: &str) -> Result<Vec<RepoSummary>, StorageError>;
     fn ensure_private_repo(
         &self,
         token: &str,
@@ -79,22 +62,6 @@ impl UreqGitHubClient {
 }
 
 #[derive(Deserialize)]
-struct DeviceCodeResponse {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    expires_in: u64,
-    interval: Option<u64>,
-}
-
-#[derive(Deserialize)]
-struct DeviceTokenResponse {
-    access_token: Option<String>,
-    error: Option<String>,
-    error_description: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct UserResponse {
     login: String,
     name: Option<String>,
@@ -103,6 +70,7 @@ struct UserResponse {
 
 #[derive(Deserialize)]
 struct RepoResponse {
+    name: Option<String>,
     full_name: String,
     clone_url: String,
     private: bool,
@@ -127,75 +95,34 @@ fn read_api_error_message(resp: &mut ureq::http::Response<ureq::Body>) -> String
     format!("HTTP {status}")
 }
 
+/// Formats actionable guidance when GitHub rejects private repo creation (`403`/`422`).
+pub fn format_repo_creation_error(
+    repo_name: &str,
+    api_err: &str,
+    accessible_private: &[RepoSummary],
+) -> String {
+    if api_err.starts_with("HTTP 422") {
+        return format!(
+            "Repository `{repo_name}` already exists on GitHub, but this PAT does not have access to it ({api_err}). Update the Fine-Grained PAT repository access to include `{repo_name}` or use a Classic PAT with `repo` scope."
+        );
+    }
+    if accessible_private.is_empty() {
+        return format!(
+            "Could not create private repo `{repo_name}` ({api_err}). Fine-Grained PATs need Account 'Administration: Read & write' + 'All repositories' to create repos, or you can use a Classic PAT (`repo` scope), or create `{repo_name}` privately on GitHub and grant Contents: Read & write."
+        );
+    }
+    let names: Vec<&str> = accessible_private
+        .iter()
+        .take(5)
+        .map(|r| r.name.as_str())
+        .collect();
+    format!(
+        "Repo `{repo_name}` was not found in your PAT scope and repo creation failed ({api_err}). Accessible private repos: {}. Select one of those or grant repo creation permission.",
+        names.join(", ")
+    )
+}
+
 impl GitHubClient for UreqGitHubClient {
-    fn start_device_flow(&self, client_id: &str) -> Result<DeviceCodePrompt, StorageError> {
-        let mut resp = self
-            .agent
-            .post("https://github.com/login/device/code")
-            .header("Accept", "application/json")
-            .header("User-Agent", "folio")
-            .send_form([("client_id", client_id), ("scope", "repo")])
-            .map_err(map_ureq_err)?;
-
-        if !resp.status().is_success() {
-            return Err(StorageError::Sync(format!(
-                "device flow start failed: {}",
-                read_api_error_message(&mut resp)
-            )));
-        }
-
-        let payload: DeviceCodeResponse = resp.body_mut().read_json().map_err(map_ureq_err)?;
-        Ok(DeviceCodePrompt {
-            device_code: payload.device_code,
-            user_code: payload.user_code,
-            verification_uri: payload.verification_uri,
-            expires_in_secs: payload.expires_in,
-            interval_secs: payload.interval.unwrap_or(5),
-        })
-    }
-
-    fn poll_device_token(
-        &self,
-        client_id: &str,
-        device_code: &str,
-    ) -> Result<DeviceTokenPoll, StorageError> {
-        let mut resp = self
-            .agent
-            .post("https://github.com/login/oauth/access_token")
-            .header("Accept", "application/json")
-            .header("User-Agent", "folio")
-            .send_form([
-                ("client_id", client_id),
-                ("device_code", device_code),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ])
-            .map_err(map_ureq_err)?;
-
-        if !resp.status().is_success() {
-            return Err(StorageError::Sync(format!(
-                "device token poll failed: {}",
-                read_api_error_message(&mut resp)
-            )));
-        }
-
-        let payload: DeviceTokenResponse = resp.body_mut().read_json().map_err(map_ureq_err)?;
-        if let Some(token) = payload.access_token {
-            return Ok(DeviceTokenPoll::AccessToken(token));
-        }
-
-        match payload.error.as_deref() {
-            Some("authorization_pending") => Ok(DeviceTokenPoll::Pending),
-            Some("slow_down") => Ok(DeviceTokenPoll::SlowDown),
-            Some("expired_token") => Ok(DeviceTokenPoll::Expired),
-            Some("access_denied") => Ok(DeviceTokenPoll::AccessDenied),
-            Some(other) => {
-                let detail = payload.error_description.unwrap_or_default();
-                Err(StorageError::Sync(format!("OAuth error {other}: {detail}")))
-            }
-            None => Err(StorageError::Sync("unexpected empty OAuth token response".to_owned())),
-        }
-    }
-
     fn get_authenticated_user(&self, token: &str) -> Result<GitHubUser, StorageError> {
         let mut resp = self
             .agent
@@ -219,6 +146,44 @@ impl GitHubClient for UreqGitHubClient {
             name: user.name,
             email: user.email,
         })
+    }
+
+    fn list_owner_private_repos(&self, token: &str) -> Result<Vec<RepoSummary>, StorageError> {
+        let mut resp = self
+            .agent
+            .get("https://api.github.com/user/repos?affiliation=owner&visibility=private&sort=updated&per_page=100")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "folio")
+            .call()
+            .map_err(map_ureq_err)?;
+
+        if !resp.status().is_success() {
+            return Err(StorageError::Sync(format!(
+                "Failed to list repositories: {}",
+                read_api_error_message(&mut resp)
+            )));
+        }
+
+        let repos: Vec<RepoResponse> = resp.body_mut().read_json().map_err(map_ureq_err)?;
+        Ok(repos
+            .into_iter()
+            .filter(|r| r.private)
+            .map(|r| {
+                let fallback_name = r
+                    .full_name
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&r.full_name)
+                    .to_owned();
+                RepoSummary {
+                    name: r.name.unwrap_or(fallback_name),
+                    full_name: r.full_name,
+                    clone_url: r.clone_url,
+                    private: r.private,
+                }
+            })
+            .collect())
     }
 
     fn ensure_private_repo(
@@ -252,10 +217,26 @@ impl GitHubClient for UreqGitHubClient {
                 created: false,
             });
         }
+
+        // Also check owned private repos list in case GET /repos returned 403/404 for a scoped token
+        let accessible = self.list_owner_private_repos(token).unwrap_or_default();
+        if let Some(existing) = accessible
+            .iter()
+            .find(|r| r.name.eq_ignore_ascii_case(repo_name))
+        {
+            return Ok(RepoInfo {
+                full_name: existing.full_name.clone(),
+                clone_url: existing.clone_url.clone(),
+                created: false,
+            });
+        }
+
         if status != 404 {
-            return Err(StorageError::Sync(format!(
-                "repo lookup failed: {}",
-                read_api_error_message(&mut resp)
+            let err_msg = read_api_error_message(&mut resp);
+            return Err(StorageError::Sync(format_repo_creation_error(
+                repo_name,
+                &err_msg,
+                &accessible,
             )));
         }
 
@@ -274,9 +255,11 @@ impl GitHubClient for UreqGitHubClient {
             .map_err(map_ureq_err)?;
 
         if !create_resp.status().is_success() {
-            return Err(StorageError::Sync(format!(
-                "private repo creation failed: {}",
-                read_api_error_message(&mut create_resp)
+            let api_err = read_api_error_message(&mut create_resp);
+            return Err(StorageError::Sync(format_repo_creation_error(
+                repo_name,
+                &api_err,
+                &accessible,
             )));
         }
 
@@ -286,5 +269,27 @@ impl GitHubClient for UreqGitHubClient {
             clone_url: repo.clone_url,
             created: true,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_clear_error_when_pat_cannot_create_and_has_existing_repos() {
+        let accessible = vec![RepoSummary {
+            name: "my-private-notes".to_owned(),
+            full_name: "alice/my-private-notes".to_owned(),
+            clone_url: "https://github.com/alice/my-private-notes.git".to_owned(),
+            private: true,
+        }];
+        let msg = format_repo_creation_error(
+            "folio-notes",
+            "HTTP 403: Resource not accessible by personal access token",
+            &accessible,
+        );
+        assert!(msg.contains("my-private-notes"));
+        assert!(msg.contains("403"));
     }
 }
