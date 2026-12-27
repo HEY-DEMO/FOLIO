@@ -159,7 +159,7 @@ data class FolioUiState(
 
 class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val app: FolioApplication = application as FolioApplication
-    private val engine: FolioEngine get() = app.engine
+    private val engine: FolioEngine get() = requireNotNull(app.engine) { app.startupError ?: "Rust backend unavailable" }
 
     private val _state = MutableStateFlow(FolioUiState())
     val state: StateFlow<FolioUiState> = _state.asStateFlow()

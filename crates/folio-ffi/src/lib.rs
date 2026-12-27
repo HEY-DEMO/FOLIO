@@ -454,12 +454,27 @@ pub struct FolioEngine {
     coordinator: SyncCoordinator,
 }
 
+#[cfg(target_os = "android")]
+static INIT_ANDROID_CERTS: std::sync::Once = std::sync::Once::new();
+
 impl FolioEngine {
     pub fn with_github_client(
         app_data_dir: String,
         token_store: Box<dyn FfiTokenStore>,
         github: Arc<dyn GitHubClient>,
     ) -> Arc<Self> {
+        #[cfg(target_os = "android")]
+        INIT_ANDROID_CERTS.call_once(|| {
+            for candidate in [
+                "/apex/com.android.conscrypt/cacerts",
+                "/system/etc/security/cacerts",
+            ] {
+                let p = Path::new(candidate);
+                if p.is_dir() && unsafe { git2::opts::set_ssl_cert_dir(p) }.is_ok() {
+                    break;
+                }
+            }
+        });
         let dir = PathBuf::from(app_data_dir);
         let _ = std::fs::create_dir_all(&dir);
         let sync_dir = dir.join("sync_repo");

@@ -7,22 +7,29 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import app.folio.notes.ui.FolioViewModel
 import app.folio.notes.ui.PendingModalUi
 import app.folio.notes.ui.components.JournalPane
@@ -38,14 +45,50 @@ import kotlinx.coroutines.launch
 import uniffi.folio_ffi.FolioTextStats
 
 class MainActivity : ComponentActivity() {
-    private val viewModel: FolioViewModel by viewModels()
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val app = application as FolioApplication
         setContent {
-            FolioAppScreen(viewModel = viewModel)
+            val loadedEngine = app.engine
+            if (loadedEngine == null) {
+                StartupErrorScreen(
+                    error = app.startupError
+                        ?: "Native Rust backend (libfolio_ffi.so) is missing in this APK.",
+                )
+            } else {
+                val vm: FolioViewModel = viewModel()
+                FolioAppScreen(viewModel = vm)
+            }
         }
+    }
+}
+
+@Composable
+private fun StartupErrorScreen(error: String) {
+    val palette = FolioPalette.dark()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgCanvas)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(24.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.Start,
+    ) {
+        Text(
+            text = "FOLIO could not initialize",
+            color = palette.statusError,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Text(
+            text = "$error\n\nMake sure libfolio_ffi.so is packaged (install the Release APK from GitHub Releases or build jniLibs via cargo-ndk).",
+            color = palette.textSecondary,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 12.dp),
+        )
     }
 }
 

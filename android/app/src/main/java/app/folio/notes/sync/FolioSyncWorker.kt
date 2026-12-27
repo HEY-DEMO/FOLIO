@@ -22,8 +22,9 @@ class FolioSyncWorker(
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val app = applicationContext as? FolioApplication ?: return@withContext Result.failure()
+        val engine = app.engine ?: return@withContext Result.failure()
         return@withContext try {
-            val report = app.engine.periodicSyncStep()
+            val report = engine.periodicSyncStep()
             when (report?.status) {
                 is FolioSyncStatus.OfflinePending -> Result.retry()
                 else -> Result.success()

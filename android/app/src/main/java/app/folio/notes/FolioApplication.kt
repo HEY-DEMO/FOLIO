@@ -14,7 +14,10 @@ import uniffi.folio_ffi.FolioEngine
 import java.io.File
 
 class FolioApplication : Application() {
-    lateinit var engine: FolioEngine
+    var engine: FolioEngine? = null
+        private set
+
+    var startupError: String? = null
         private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -22,13 +25,18 @@ class FolioApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val dataDir = File(filesDir, "folio_data").apply { mkdirs() }
-        engine = FolioEngine(dataDir.absolutePath, AndroidTokenStore(this))
+        try {
+            engine = FolioEngine(dataDir.absolutePath, AndroidTokenStore(this))
+        } catch (t: Throwable) {
+            startupError = "${t::class.java.simpleName}: ${t.message ?: "Failed to load native Rust library (libfolio_ffi.so)"}"
+        }
 
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStop(owner: LifecycleOwner) {
+                val activeEngine = engine ?: return
                 appScope.launch {
                     try {
-                        val flushed = engine.flushPendingBeforeClose()
+                        val flushed = activeEngine.flushPendingBeforeClose()
                         if (!flushed) {
                             FolioSyncWorker.enqueueOfflineFlush(this@FolioApplication)
                         }
