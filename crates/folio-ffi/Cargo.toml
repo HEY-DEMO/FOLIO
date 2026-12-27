@@ -1,0 +1,24 @@
+[package]
+name = "folio-ffi"
+version = "1.0.0"
+edition = "2024"
+description = "UniFFI bindings exposing folio-core to Kotlin/Android."
+license = "MIT"
+
+[lib]
+name = "folio_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi_bindgen.rs"
+
+[dependencies]
+chrono = "0.4"
+folio-core = { path = "../folio-core" }
+thiserror = "2.0"
+uniffi = { version = "0.33", features = ["cli"] }
+
+[dev-dependencies]
+git2 = { version = "0.20", default-features = false }
+tempfile = "3.27"

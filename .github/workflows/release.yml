@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Verify (windows-latest)
+    name: Verify Rust Workspace (windows-latest)
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     steps:
@@ -45,14 +45,43 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Run tests
-        run: cargo test --locked
+        run: cargo test --workspace --locked
+
+  verify-android:
+    name: Verify Android Kotlin & Tests
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Run Android unit tests & Kotlin compile
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest compileDebugKotlin --no-daemon
 
   bump:
     name: Bump version & tag
-    needs: verify
+    needs: [verify, verify-android]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
@@ -66,7 +95,7 @@ jobs:
           fetch-depth: 0
           token: ${{ github.token }}
 
-      - name: Bump semver in Cargo.toml and Cargo.lock
+      - name: Bump semver across workspace Cargo manifests and Cargo.lock
         id: version
         shell: bash
         env:
@@ -76,12 +105,16 @@ jobs:
           import os, re, pathlib
 
           bump = os.environ["BUMP_PART"]
-          cargo_toml_path = pathlib.Path("Cargo.toml")
-          cargo_toml = cargo_toml_path.read_text(encoding="utf-8")
+          manifests = [
+              pathlib.Path("Cargo.toml"),
+              pathlib.Path("crates/folio-core/Cargo.toml"),
+              pathlib.Path("crates/folio-ffi/Cargo.toml"),
+          ]
 
+          root_toml = manifests[0].read_text(encoding="utf-8")
           m = re.search(
               r'(\[package\][\s\S]*?\nversion\s*=\s*")(\d+)\.(\d+)\.(\d+)(")',
-              cargo_toml,
+              root_toml,
           )
           if not m:
               raise SystemExit("Could not locate [package] version in Cargo.toml")
@@ -99,16 +132,26 @@ jobs:
           new_ver = f"{major}.{minor}.{patch}"
 
           if new_ver != old_ver:
-              updated_toml = cargo_toml[:m.start()] + f"{m.group(1)}{new_ver}{m.group(5)}" + cargo_toml[m.end():]
-              cargo_toml_path.write_text(updated_toml, encoding="utf-8")
+              for path in manifests:
+                  text = path.read_text(encoding="utf-8")
+                  mm = re.search(
+                      r'(\[package\][\s\S]*?\nversion\s*=\s*")(\d+\.\d+\.\d+)(")',
+                      text,
+                  )
+                  if not mm:
+                      raise SystemExit(f"Could not locate [package] version in {path}")
+                  updated = text[:mm.start()] + f"{mm.group(1)}{new_ver}{mm.group(3)}" + text[mm.end():]
+                  path.write_text(updated, encoding="utf-8")
 
               lock_path = pathlib.Path("Cargo.lock")
               lock = lock_path.read_text(encoding="utf-8")
-              old_block = f'[[package]]\nname = "folio"\nversion = "{old_ver}"'
-              new_block = f'[[package]]\nname = "folio"\nversion = "{new_ver}"'
-              if old_block not in lock:
-                  raise SystemExit(f"Could not find {old_block!r} in Cargo.lock")
-              lock_path.write_text(lock.replace(old_block, new_block, 1), encoding="utf-8")
+              for pkg in ("folio", "folio-core", "folio-ffi"):
+                  old_block = f'[[package]]\nname = "{pkg}"\nversion = "{old_ver}"'
+                  new_block = f'[[package]]\nname = "{pkg}"\nversion = "{new_ver}"'
+                  if old_block not in lock:
+                      raise SystemExit(f"Could not find {old_block!r} in Cargo.lock")
+                  lock = lock.replace(old_block, new_block, 1)
+              lock_path.write_text(lock, encoding="utf-8")
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"version={new_ver}\n")
@@ -120,7 +163,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml Cargo.lock
+          git add Cargo.toml crates/folio-core/Cargo.toml crates/folio-ffi/Cargo.toml Cargo.lock
           if ! git diff --cached --quiet; then
             git commit -m "chore(release): ${{ steps.version.outputs.tag }}"
             git push origin main
@@ -147,7 +190,7 @@ jobs:
       - name: Build release binary
         env:
           NOTEPAD_GITHUB_CLIENT_ID: ${{ vars.NOTEPAD_GITHUB_CLIENT_ID }}
-        run: cargo build --release --locked
+        run: cargo build -p folio --release --locked
 
       - name: Build Windows installer & portable archive
         shell: pwsh
@@ -184,9 +227,98 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-android:
+    name: Build Android APK
+    needs: bump
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.bump.outputs.tag }}
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Rust & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Gradle packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ hashFiles('android/**/*.gradle*', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+
+      - name: Ensure Android NDK is installed
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            NDK_DIR=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk" -maxdepth 1 -mindepth 1 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -z "$NDK_DIR" ]; then
+              yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+              NDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.2.12479018"
+            fi
+            echo "ANDROID_NDK_HOME=${NDK_DIR}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build Rust jniLibs & regenerate UniFFI Kotlin bindings
+        env:
+          NOTEPAD_GITHUB_CLIENT_ID: ${{ vars.NOTEPAD_GITHUB_CLIENT_ID }}
+        run: |
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build -p folio-ffi --release --locked
+          cargo run -p folio-ffi --bin uniffi-bindgen --locked -- generate \
+            --library android/app/src/main/jniLibs/arm64-v8a/libfolio_ffi.so \
+            --language kotlin \
+            --out-dir android/app/src/main/java
+
+      - name: Decode release keystore if configured
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > /tmp/folio-release.jks
+            echo "ANDROID_KEYSTORE_PATH=/tmp/folio-release.jks" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build signed Android APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease \
+            -PfolioVersionName="${{ needs.bump.outputs.version }}" \
+            -PfolioVersionCode="${{ github.run_number }}" \
+            --no-daemon
+          cd ..
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/*.apk "dist/folio-${{ needs.bump.outputs.tag }}-android-universal.apk"
+
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: folio-android-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [bump, build]
+    needs: [bump, build, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tag

@@ -1,6 +1,8 @@
 use super::error::StorageError;
 
+#[cfg(feature = "keyring-store")]
 const KEYRING_SERVICE: &str = "markdown-notepad";
+#[cfg(feature = "keyring-store")]
 const KEYRING_USER: &str = "github-sync-token";
 
 /// Boundary trait for storing and clearing the GitHub access token.
@@ -11,9 +13,11 @@ pub trait TokenStore: Send + Sync {
 }
 
 /// OS credential manager implementation via `keyring`.
+#[cfg(feature = "keyring-store")]
 #[derive(Clone, Debug, Default)]
 pub struct KeyringTokenStore;
 
+#[cfg(feature = "keyring-store")]
 impl KeyringTokenStore {
     fn entry(&self) -> Result<keyring::Entry, StorageError> {
         keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
@@ -21,6 +25,7 @@ impl KeyringTokenStore {
     }
 }
 
+#[cfg(feature = "keyring-store")]
 impl TokenStore for KeyringTokenStore {
     fn get_token(&self) -> Result<Option<String>, StorageError> {
         let entry = self.entry()?;

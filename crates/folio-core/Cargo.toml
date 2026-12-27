@@ -1,0 +1,32 @@
+[package]
+name = "folio-core"
+version = "1.0.0"
+edition = "2024"
+description = "Shared core domain, storage, journal, sidebar, and GitHub sync engine for FOLIO."
+license = "MIT"
+
+[features]
+default = []
+keyring-store = ["dep:keyring"]
+
+[dependencies]
+chrono = "0.4"
+dirs = "6.0"
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service"], optional = true }
+pulldown-cmark = "0.13.6"
+ropey = "1.6.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+toml = "0.8"
+unicode-segmentation = "1.13"
+ureq = { version = "3.0", features = ["json"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+git2 = { version = "0.20", default-features = false, features = ["https", "vendored-libgit2"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+git2 = { version = "0.20", default-features = false, features = ["https", "vendored-libgit2", "vendored-openssl"] }
+
+[dev-dependencies]
+tempfile = "3.27"

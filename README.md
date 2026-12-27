@@ -6,7 +6,7 @@
 
 A fast, file-first Markdown notepad built in Rust (`gpui`), featuring daily **Journals**, folder and favorite-category organization, raw Markdown syntax highlighting, and automatic sync to a private GitHub repository.
 
-> **Status**: Desktop app (Windows / macOS / Linux via `gpui`) is implemented and tested. Android support (Kotlin + Jetpack Compose UI sharing the Rust core/storage via UniFFI) is architected in [ADR 0007](docs/adr/0007-android-jetpack-compose-with-rust-uniffi.md) and [ADR 0008](docs/adr/0008-android-app-private-syncfolder-and-workmanager.md) and currently in progress.
+> **Status**: Desktop app (Windows via `gpui`) and Android app (`android/` in Kotlin + Jetpack Compose backed by `folio-core` & `folio-ffi` via UniFFI) are implemented and integrated in the release pipeline (Windows Setup `.exe` + portable `.zip` + universal Android `.apk`). See [ADR 0007](docs/adr/0007-android-jetpack-compose-with-rust-uniffi.md) and [ADR 0008](docs/adr/0008-android-app-private-syncfolder-and-workmanager.md).
 
 ## Features
 
@@ -28,23 +28,28 @@ A fast, file-first Markdown notepad built in Rust (`gpui`), featuring daily **Jo
 - **Architecture Decision Records**: [docs/adr/](docs/adr/)
 
 ```text
-ui (gpui views) ──► app (actions, workspace, theme, sync, journal, sidebar)
-     │                    │
-     ▼                    ▼
-     core (Note, TextBuffer, Markdown) ◄── storage (file I/O, config.toml, keyring, git2, GitHub API)
+Desktop (src/, gpui) ──► folio-core (Note, TextBuffer, Markdown, Journal, Sidebar, git2 Sync)
+Android (android/, Compose) ──► folio-ffi (UniFFI) ──┘
 ```
 
 ## Getting Started
 
-### Prerequisites
+### Desktop Prerequisites & Run
 
 - Rust toolchain (`rustc` / `cargo`, Rust edition 2024)
 - Platform build dependencies required by `gpui` and `git2` (`vendored-libgit2` + TLS)
 
-### Build & Run
-
 ```bash
 cargo run --release
+```
+
+### Android Build
+
+- Android SDK (`compileSdk 36`, `minSdk 26`), Android NDK, JDK 17, `cargo-ndk`, and Rust targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`)
+
+```bash
+cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o android/app/src/main/jniLibs build -p folio-ffi --release --locked
+cd android && ./gradlew assembleRelease
 ```
 
 ### GitHub OAuth (Optional)
@@ -71,8 +76,9 @@ No OAuth secrets or tokens are ever stored in source control or `config.toml`; u
 The core buffer, Markdown highlighter, journal logic, sidebar scanner, and two-device Git sync workflows are headlessly tested without requiring a GPU window:
 
 ```bash
-cargo clippy --all-targets
-cargo test
+cargo clippy --workspace --all-targets
+cargo test --workspace
+cd android && ./gradlew testDebugUnitTest compileDebugKotlin
 ```
 
 ## Keyboard Shortcuts
