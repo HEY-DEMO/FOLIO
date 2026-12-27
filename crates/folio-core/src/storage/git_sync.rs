@@ -356,7 +356,7 @@ pub fn pull_and_merge(
             remote.fetch(&["+refs/heads/*:refs/remotes/origin/*"], Some(&mut fetch_opts), None)
         {
             if is_auth_error(&err) {
-                return Err(StorageError::Git(err));
+                return Err(map_git_auth_error(err, "fetch"));
             }
             return Err(StorageError::Offline(err.message().to_owned()));
         }
@@ -452,6 +452,21 @@ fn is_auth_error(err: &git2::Error) -> bool {
         || err.message().to_ascii_lowercase().contains("403")
 }
 
+fn map_git_auth_error(err: git2::Error, action: &str) -> StorageError {
+    let lower = err.message().to_ascii_lowercase();
+    if lower.contains("403") {
+        return StorageError::Sync(format!(
+            "GitHub rejected Git {action} (HTTP 403). Verify your PAT has Repository permission 'Contents: Read and write' on this repo (or Classic PAT `repo` scope). ({err})"
+        ));
+    }
+    if lower.contains("401") || err.code() == git2::ErrorCode::Auth {
+        return StorageError::Sync(format!(
+            "GitHub authentication failed during Git {action}. Verify your PAT is valid and not expired. ({err})"
+        ));
+    }
+    StorageError::Git(err)
+}
+
 pub fn commit_and_push(
     sync_folder: &Path,
     token: Option<&str>,
@@ -510,7 +525,7 @@ pub fn commit_and_push(
             if non_ff || err.code() == git2::ErrorCode::NotFastForward {
                 Ok(PushOutcome::RemoteAhead)
             } else if is_auth_error(&err) {
-                Err(StorageError::Git(err))
+                Err(map_git_auth_error(err, "push"))
             } else {
                 Ok(PushOutcome::CommittedLocallyOffline { commit_created })
             }
@@ -821,5 +836,15 @@ mod tests {
         remote_repo.set_head("refs/heads/main").unwrap();
         commit_and_push(&local_dir, None, "Alice", "a@example.com").unwrap();
         assert!(!has_pending_sync(&local_dir).unwrap());
+    }
+
+    #[test]
+    fn maps_git_403_to_actionable_pat_permission_guidance() {
+        let err = git2::Error::from_str("request failed with status code: 403");
+        let mapped = map_git_auth_error(err, "push");
+        let msg = mapped.to_string();
+        assert!(msg.contains("HTTP 403"));
+        assert!(msg.contains("Contents: Read and write"));
+        assert!(msg.contains("repo"));
     }
 }

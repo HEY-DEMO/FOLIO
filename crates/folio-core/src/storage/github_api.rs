@@ -68,12 +68,35 @@ struct UserResponse {
     email: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+struct RepoPermissions {
+    #[serde(default)]
+    pull: Option<bool>,
+    #[serde(default)]
+    push: Option<bool>,
+}
+
 #[derive(Deserialize)]
 struct RepoResponse {
     name: Option<String>,
     full_name: String,
     clone_url: String,
     private: bool,
+    #[serde(default)]
+    permissions: Option<RepoPermissions>,
+}
+
+fn verify_repo_write_access(full_name: &str, permissions: Option<&RepoPermissions>) -> Result<(), StorageError> {
+    if let Some(perms) = permissions
+        && (perms.push == Some(false) || perms.pull == Some(false))
+    {
+        return Err(StorageError::Sync(format!(
+            "PAT can see private repo `{full_name}`, but lacks Git read/write access (pull={}, push={}). Update the token on GitHub to include Repository 'Contents: Read and write' for `{full_name}` (or use a Classic PAT with `repo` scope).",
+            perms.pull.unwrap_or(false),
+            perms.push.unwrap_or(false),
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -211,6 +234,7 @@ impl GitHubClient for UreqGitHubClient {
                     repo.full_name
                 )));
             }
+            verify_repo_write_access(&repo.full_name, repo.permissions.as_ref())?;
             return Ok(RepoInfo {
                 full_name: repo.full_name,
                 clone_url: repo.clone_url,
@@ -291,5 +315,18 @@ mod tests {
         );
         assert!(msg.contains("my-private-notes"));
         assert!(msg.contains("403"));
+    }
+
+    #[test]
+    fn rejects_repo_without_push_permission_with_actionable_guidance() {
+        let perms = RepoPermissions {
+            pull: Some(true),
+            push: Some(false),
+        };
+        let err = verify_repo_write_access("alice/folio-notes", Some(&perms)).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("alice/folio-notes"));
+        assert!(msg.contains("Contents: Read and write"));
+        assert!(msg.contains("repo"));
     }
 }
