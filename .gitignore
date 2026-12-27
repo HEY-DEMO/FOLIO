@@ -5,6 +5,7 @@
 
 # Android / Gradle artifacts
 android/.gradle/
+android/.kotlin/
 android/build/
 android/**/build/
 android/local.properties
