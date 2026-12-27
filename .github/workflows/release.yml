@@ -160,16 +160,24 @@ jobs:
           PY
 
       - name: Commit, tag, and push to main
+        env:
+          BUMP_PART: ${{ inputs.bump }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Cargo.toml crates/folio-core/Cargo.toml crates/folio-ffi/Cargo.toml Cargo.lock
           if ! git diff --cached --quiet; then
-            git commit -m "chore(release): ${{ steps.version.outputs.tag }}"
+            git commit -m "chore(release): ${TAG}"
             git push origin main
           fi
-          git tag -a "${{ steps.version.outputs.tag }}" -m "FOLIO ${{ steps.version.outputs.tag }}"
-          git push origin "${{ steps.version.outputs.tag }}"
+          if [ "${BUMP_PART}" = "none" ]; then
+            git tag -fa "${TAG}" -m "FOLIO ${TAG}"
+            git push --force origin "${TAG}"
+          else
+            git tag -a "${TAG}" -m "FOLIO ${TAG}"
+            git push origin "${TAG}"
+          fi
 
   build:
     name: Build (windows-x86_64)
@@ -336,11 +344,16 @@ jobs:
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.bump.outputs.tag }}
         run: |
-          gh release create "${{ needs.bump.outputs.tag }}" \
-            --title "FOLIO ${{ needs.bump.outputs.tag }}" \
-            --generate-notes \
-            dist/*
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+          else
+            gh release create "${TAG}" \
+              --title "FOLIO ${TAG}" \
+              --generate-notes \
+              dist/*
+          fi
