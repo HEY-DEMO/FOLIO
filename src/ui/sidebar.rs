@@ -8,6 +8,8 @@ use gpui::{
 };
 
 use crate::app::actions::{NewNote, OpenJournals, OpenSyncSettings, ToggleSidebar, ToggleTheme};
+use crate::app::index::NoteListScope;
+use crate::app::metadata::NoteColor;
 use crate::app::sidebar::{
     SidebarNoteEntry, SidebarScan, is_favorited_anywhere, search_notes,
 };
@@ -15,6 +17,8 @@ use crate::app::sync::SyncStatus;
 use crate::app::theme::Theme;
 use crate::storage::config_store::{FavoriteCategory, SyncConfig};
 use crate::storage::platform::canonical_path_key;
+
+use super::note_list_pane::note_color_hsla;
 
 pub const SIDEBAR_OPEN_WIDTH: f32 = 248.0;
 
@@ -90,6 +94,7 @@ impl SidebarUiState {
 pub type PathCallback = Rc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 pub type CategoryPathCallback = Rc<dyn Fn(String, PathBuf, &mut Window, &mut App)>;
 pub type FolderOptionCallback = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
+pub type SidebarScopeCallback = Rc<dyn Fn(NoteListScope, &mut Window, &mut App)>;
 pub type SimpleCallback = Box<dyn Fn(&mut Window, &mut App)>;
 pub type SharedSimpleCallback = Rc<dyn Fn(&mut Window, &mut App)>;
 pub type SidebarKeyCallback = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
@@ -111,6 +116,12 @@ pub struct SidebarActions {
     pub on_commit_inline_input: SharedSimpleCallback,
     pub on_cancel_inline_input: SharedSimpleCallback,
     pub on_search_key_down: SidebarKeyCallback,
+    pub on_select_scope: SidebarScopeCallback,
+    pub on_select_trash: SimpleCallback,
+    pub on_open_insights: SimpleCallback,
+    pub on_open_memories: SimpleCallback,
+    pub on_export_workspace_zip: SimpleCallback,
+    pub on_open_app_lock: SimpleCallback,
 }
 
 /// Crisp geometric `[| ]` sidebar toggle glyph rendered directly with GPUI divs.
@@ -134,6 +145,12 @@ pub fn render_sidebar(
     active_note_path: Option<&Path>,
     journals_active: bool,
     favorite_categories: &[FavoriteCategory],
+    tags: &[(String, usize)],
+    colors: &[(NoteColor, usize)],
+    active_scope: &NoteListScope,
+    trash_active: bool,
+    trash_count: usize,
+    app_lock_enabled: bool,
     sync_config: &SyncConfig,
     sync_status: &SyncStatus,
     can_go_back: bool,
@@ -388,13 +405,17 @@ pub fn render_sidebar(
             ),
     );
 
-    // Primary nav items: All Notes, Journals, Settings, Theme
+    // Primary nav items: All Notes, Journals, Archive, Settings, Theme
+    let select_archive = actions.on_select_scope.clone();
     inner = inner
         .child(nav_item_row(
             "nav-all-notes",
             "▤",
             format!("All Notes ({})", entries.len()),
-            !journals_active && ui_state.show_all_notes,
+            !trash_active
+                && !journals_active
+                && ui_state.show_all_notes
+                && *active_scope == NoteListScope::AllNotes,
             theme,
             move |w, cx| (actions.on_toggle_all_notes)(w, cx),
         ))
@@ -402,11 +423,55 @@ pub fn render_sidebar(
             "nav-journals",
             "◫",
             "Journals".to_owned(),
-            journals_active,
+            !trash_active && journals_active && *active_scope == NoteListScope::Journals,
             theme,
             |window, cx| {
                 window.dispatch_action(Box::new(OpenJournals), cx);
             },
+        ))
+        .child(nav_item_row(
+            "nav-archive",
+            "⌸",
+            "Archive".to_owned(),
+            !trash_active && *active_scope == NoteListScope::Archive,
+            theme,
+            move |w, cx| select_archive(NoteListScope::Archive, w, cx),
+        ))
+        .child(nav_item_row(
+            "nav-trash",
+            "⌫",
+            if trash_count == 0 {
+                "Trash".to_owned()
+            } else {
+                format!("Trash ({trash_count})")
+            },
+            trash_active,
+            theme,
+            move |w, cx| (actions.on_select_trash)(w, cx),
+        ))
+        .child(nav_item_row(
+            "nav-insights",
+            "◔",
+            "Mood Insights".to_owned(),
+            false,
+            theme,
+            move |w, cx| (actions.on_open_insights)(w, cx),
+        ))
+        .child(nav_item_row(
+            "nav-memories",
+            "◧",
+            "Memory Gallery".to_owned(),
+            false,
+            theme,
+            move |w, cx| (actions.on_open_memories)(w, cx),
+        ))
+        .child(nav_item_row(
+            "nav-export-zip",
+            "⇩",
+            "Backup Workspace (.zip)".to_owned(),
+            false,
+            theme,
+            move |w, cx| (actions.on_export_workspace_zip)(w, cx),
         ))
         .child(nav_item_row(
             "nav-settings-sync",
@@ -417,6 +482,18 @@ pub fn render_sidebar(
             |window, cx| {
                 window.dispatch_action(Box::new(OpenSyncSettings), cx);
             },
+        ))
+        .child(nav_item_row(
+            "nav-app-lock",
+            "🔒",
+            if app_lock_enabled {
+                "App Lock (ON)".to_owned()
+            } else {
+                "App Lock".to_owned()
+            },
+            false,
+            theme,
+            move |w, cx| (actions.on_open_app_lock)(w, cx),
         ))
         .child(nav_item_row(
             "nav-theme-row",
@@ -433,7 +510,7 @@ pub fn render_sidebar(
             },
         ));
 
-    // Scrollable lower sections: Favorites + Folders / Notes
+    // Scrollable lower sections: Tags, Colors, Favorites + Folders / Notes
     let mut scroll_body = div()
         .id("sidebar-scroll-body")
         .flex_1()
@@ -443,6 +520,92 @@ pub fn render_sidebar(
         .flex_col()
         .gap(px(8.0))
         .pt(px(4.0));
+
+    if !colors.is_empty() {
+        let mut c_row = div().flex().items_center().flex_wrap().gap(px(6.0)).px(px(6.0));
+        for (i, &(c, count)) in colors.iter().enumerate() {
+            let active_c = *active_scope == NoteListScope::Color(c);
+            let cb = actions.on_select_scope.clone();
+            c_row = c_row.child(
+                div()
+                    .id(("sb-color", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(if active_c { active_bg } else { theme.bg_canvas })
+                    .border_1()
+                    .border_color(if active_c {
+                        theme.accent_primary
+                    } else {
+                        theme.border_hairline
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, w, cx| cb(NoteListScope::Color(c), w, cx))
+                    .child(div().size(px(8.0)).rounded_full().bg(note_color_hsla(c)))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(theme.text_secondary)
+                            .child(format!("{count}")),
+                    ),
+            );
+        }
+        scroll_body = scroll_body
+            .child(
+                div()
+                    .px(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary)
+                    .child("Colors"),
+            )
+            .child(c_row);
+    }
+
+    if !tags.is_empty() {
+        let mut t_row = div().flex().flex_wrap().gap(px(4.0)).px(px(6.0));
+        for (i, (tag, count)) in tags.iter().enumerate() {
+            let active_t = matches!(active_scope, NoteListScope::Tag(t) if t == tag);
+            let cb = actions.on_select_scope.clone();
+            let t_clone = tag.clone();
+            t_row = t_row.child(
+                div()
+                    .id(("sb-tag", i))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(if active_t { active_bg } else { theme.bg_canvas })
+                    .border_1()
+                    .border_color(if active_t {
+                        theme.accent_primary
+                    } else {
+                        theme.border_hairline
+                    })
+                    .text_size(px(11.0))
+                    .text_color(if active_t {
+                        theme.accent_primary
+                    } else {
+                        theme.text_secondary
+                    })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, w, cx| cb(NoteListScope::Tag(t_clone.clone()), w, cx))
+                    .child(format!("#{tag} ({count})")),
+            );
+        }
+        scroll_body = scroll_body
+            .child(
+                div()
+                    .px(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.text_secondary)
+                    .child("Tags"),
+            )
+            .child(t_row);
+    }
 
     // Favorites section (+ Category)
     scroll_body = scroll_body.child(

@@ -30,12 +30,14 @@ import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FileOpen
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -97,6 +99,8 @@ fun TopTabBar(
     journalsActive: Boolean,
     syncStatus: FolioSyncStatus,
     onToggleSidebar: () -> Unit,
+    onToggleListView: () -> Unit,
+    onOpenProperties: () -> Unit,
     onOpenJournals: () -> Unit,
     onSelectTab: (Long) -> Unit,
     onCloseTab: (Long) -> Unit,
@@ -164,6 +168,14 @@ fun TopTabBar(
                     syncStatus = syncStatus,
                     onClick = onOpenSyncModal,
                 )
+
+                IconButton(onClick = onToggleListView) {
+                    Icon(
+                        imageVector = Icons.Rounded.ViewAgenda,
+                        contentDescription = "Notes & Calendar List",
+                        tint = palette.textSecondary,
+                    )
+                }
 
                 IconButton(onClick = onNewNote) {
                     Icon(
@@ -234,6 +246,18 @@ fun TopTabBar(
                             },
                         )
                         HorizontalDivider(color = palette.borderHairline)
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Info, contentDescription = null, tint = palette.textSecondary)
+                            },
+                            text = {
+                                Text("Note Properties", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenProperties()
+                            },
+                        )
                         DropdownMenuItem(
                             leadingIcon = {
                                 Icon(Icons.Rounded.Sync, contentDescription = null, tint = palette.accentPrimary)

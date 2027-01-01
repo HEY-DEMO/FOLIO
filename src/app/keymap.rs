@@ -29,6 +29,8 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new(primary!("shift-s"), SaveNoteAs, None),
         KeyBinding::new(primary!("shift-g"), SyncNow, None),
         KeyBinding::new(primary!("b"), ToggleSidebar, None),
+        KeyBinding::new(primary!("shift-l"), ToggleNoteList, None),
+        KeyBinding::new(primary!("i"), ToggleProperties, None),
         KeyBinding::new("alt-left", NavigateBack, None),
         KeyBinding::new("alt-right", NavigateForward, None),
         KeyBinding::new(primary!("w"), CloseTab, None),

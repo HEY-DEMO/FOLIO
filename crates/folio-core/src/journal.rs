@@ -16,12 +16,47 @@ pub fn mood_label(score: u8) -> &'static str {
         .unwrap_or("")
 }
 
+use crate::metadata::{NoteMetadataPatch, apply_note_metadata_patch, split_note_metadata};
+
 pub fn split_journal_content(raw: &str) -> (Option<u8>, String) {
-    (parse_journal_mood(raw), with_journal_mood(raw, None))
+    let (meta, body) = split_note_metadata(raw);
+    (meta.mood, body.to_owned())
 }
 
 pub fn compose_journal_file(body: &str, mood: Option<u8>) -> String {
     with_journal_mood(body, mood)
+}
+
+/// Composes a journal file while preserving any non-mood frontmatter already stored in `existing_raw`.
+pub fn compose_journal_preserving_metadata(
+    existing_raw: Option<&str>,
+    body: &str,
+    mood: Option<u8>,
+) -> String {
+    let Some(prev) = existing_raw else {
+        return compose_journal_file(body, mood);
+    };
+    let (mut meta, _) = split_note_metadata(prev);
+    meta.mood = mood.filter(|m| (1..=5).contains(m));
+    let seeded = apply_note_metadata_patch(
+        prev,
+        &NoteMetadataPatch {
+            mood: Some(meta.mood),
+            ..Default::default()
+        },
+    );
+    let (_, _) = split_note_metadata(&seeded);
+    let eol = if seeded.contains("\r\n") { "\r\n" } else { "\n" };
+    if let Some((lines, _, _)) = split_frontmatter(&seeded) {
+        let kept: Vec<String> = lines.into_iter().map(ToOwned::to_owned).collect();
+        if kept.is_empty() {
+            body.to_owned()
+        } else {
+            format!("---{eol}{}{eol}---{eol}{body}", kept.join(eol))
+        }
+    } else {
+        compose_journal_file(body, mood)
+    }
 }
 
 pub fn is_journal_content_empty(date: NaiveDate, body: &str, mood: Option<u8>) -> bool {

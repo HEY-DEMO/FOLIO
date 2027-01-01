@@ -26,6 +26,10 @@ pub struct LoadedFile {
 pub fn read_note(path: &Path) -> Result<LoadedFile, StorageError> {
     let bytes = fs::read(path).map_err(|e| StorageError::from_io(path, e))?;
     let raw_text = String::from_utf8(bytes).map_err(|_| StorageError::InvalidUtf8(path.to_path_buf()))?;
+    let raw_text = raw_text
+        .strip_prefix('\u{FEFF}')
+        .map(str::to_owned)
+        .unwrap_or(raw_text);
     let mtime = fs::metadata(path).ok().and_then(|m| m.modified().ok());
     Ok(LoadedFile {
         path: canonical_path_key(path),

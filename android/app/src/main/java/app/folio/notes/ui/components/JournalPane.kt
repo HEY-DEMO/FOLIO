@@ -52,10 +52,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.folio.notes.rich.LiveCursorState
+import app.folio.notes.rich.RichBlockView
 import app.folio.notes.ui.theme.FolioPalette
 import uniffi.folio_ffi.FolioFavoriteCategory
 import uniffi.folio_ffi.FolioHighlightSpan
 import uniffi.folio_ffi.FolioJournalState
+import uniffi.folio_ffi.FolioLiveEnhancements
 import uniffi.folio_ffi.FolioWeekDay
 
 private val MOOD_EMOJIS = listOf(
@@ -75,6 +78,11 @@ fun JournalPane(
     journalState: FolioJournalState?,
     journalValue: TextFieldValue,
     journalSpans: List<FolioHighlightSpan>,
+    rawMode: Boolean,
+    journalRichBlocks: List<RichBlockView>,
+    liveCursor: LiveCursorState?,
+    defaultFontSize: Float,
+    defaultFontFamily: String,
     favoriteCategories: List<FolioFavoriteCategory>,
     favPickerOpen: Boolean,
     onPrevWeek: () -> Unit,
@@ -87,6 +95,14 @@ fun JournalPane(
     onToggleFavPicker: () -> Unit,
     onToggleFavoriteCategory: (String) -> Unit,
     onJournalTextChange: (TextFieldValue) -> Unit,
+    onLiveBlockValueChange: (RichBlockView, TextFieldValue) -> Unit,
+    onImageClick: (RichBlockView) -> Unit,
+    onImageDragX: (RichBlockView, Int) -> Unit,
+    onImageResize: (RichBlockView, Int) -> Unit,
+    onImageRemove: (RichBlockView) -> Unit,
+    resolveAssetPath: (String) -> String?,
+    liveEnhancements: FolioLiveEnhancements = FolioLiveEnhancements(emptyList(), emptyList()),
+    onToggleChecklist: (Int) -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -409,7 +425,7 @@ fun JournalPane(
                     }
                 }
             }
-        } else {
+        } else if (rawMode) {
             MarkdownEditorPane(
                 palette = palette,
                 value = journalValue,
@@ -417,6 +433,26 @@ fun JournalPane(
                 placeholder = "Start writing today's journal…",
                 modifier = Modifier.weight(1f),
                 onValueChange = onJournalTextChange,
+            )
+        } else {
+            LiveMarkdownEditor(
+                palette = palette,
+                rawText = journalValue.text,
+                blocks = journalRichBlocks,
+                liveCursor = liveCursor,
+                defaultFontSize = defaultFontSize,
+                defaultFontFamily = defaultFontFamily,
+                notePath = journalState?.filePath,
+                placeholder = "Start writing today's journal…",
+                modifier = Modifier.weight(1f),
+                onBlockValueChange = onLiveBlockValueChange,
+                onImageClick = onImageClick,
+                onImageDragX = onImageDragX,
+                onImageResize = onImageResize,
+                onImageRemove = onImageRemove,
+                resolveAssetPath = resolveAssetPath,
+                enhancements = liveEnhancements,
+                onToggleChecklist = onToggleChecklist,
             )
         }
     }

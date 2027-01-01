@@ -35,6 +35,8 @@ actions!(
         SyncNow,
         OpenSyncSettings,
         ToggleSidebar,
+        ToggleNoteList,
+        ToggleProperties,
         NavigateBack,
         NavigateForward,
         OpenJournals,

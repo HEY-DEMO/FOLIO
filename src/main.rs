@@ -9,11 +9,7 @@ use folio::ui::window::NotepadWindow;
 fn main() {
     application().run(|cx: &mut App| {
         let config = Config::load_or_default();
-        let theme = if config.dark_mode {
-            Theme::dark()
-        } else {
-            Theme::light()
-        };
+        let theme = Theme::with_config(&config);
         cx.set_global(config);
         cx.set_global(theme);
 

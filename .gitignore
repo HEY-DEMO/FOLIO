@@ -22,6 +22,7 @@ android/app/src/main/jniLibs/
 .env
 .env.*
 !.env.example
+/rust-lessons/
 
 # Editor & OS files
 .idea/

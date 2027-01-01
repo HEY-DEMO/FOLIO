@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod config_store;
 pub mod credentials;
 pub mod error;

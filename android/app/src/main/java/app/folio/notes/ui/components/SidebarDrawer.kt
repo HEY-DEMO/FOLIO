@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,15 +27,22 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Insights
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MenuOpen
+import androidx.compose.material.icons.rounded.Notes
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
@@ -66,15 +75,22 @@ import androidx.compose.ui.unit.dp
 import app.folio.notes.R
 import app.folio.notes.ui.SidebarInlineMode
 import app.folio.notes.ui.theme.FolioPalette
+import uniffi.folio_ffi.FolioNoteListScope
 import uniffi.folio_ffi.FolioSidebarNote
 import uniffi.folio_ffi.FolioSidebarSnapshot
 import uniffi.folio_ffi.FolioSyncStatus
+import uniffi.folio_ffi.FolioWorkspaceFacets
 import java.io.File
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SidebarDrawerContent(
     palette: FolioPalette,
     sidebar: FolioSidebarSnapshot,
+    facets: FolioWorkspaceFacets,
+    trashCount: Int,
+    trashActive: Boolean,
+    appLockEnabled: Boolean,
     syncFolderPath: String,
     githubUsername: String?,
     syncStatus: FolioSyncStatus,
@@ -93,6 +109,12 @@ fun SidebarDrawerContent(
     onSearchChange: (String) -> Unit,
     onOpenSyncModal: () -> Unit,
     onOpenJournals: () -> Unit,
+    onSelectListScope: (FolioNoteListScope) -> Unit,
+    onOpenTrash: () -> Unit,
+    onOpenInsights: () -> Unit,
+    onOpenMemories: () -> Unit,
+    onExportWorkspaceZip: () -> Unit,
+    onOpenAppLock: () -> Unit,
     onToggleFavorites: () -> Unit,
     onToggleFolders: () -> Unit,
     onOpenNote: (String) -> Unit,
@@ -283,10 +305,69 @@ fun SidebarDrawerContent(
                     unselectedTextColor = palette.textPrimary,
                 )
                 NavigationDrawerItem(
+                    label = { Text("All Notes", style = MaterialTheme.typography.titleSmall) },
+                    icon = { Icon(Icons.Rounded.Notes, contentDescription = null) },
+                    selected = false,
+                    onClick = { onSelectListScope(FolioNoteListScope.AllNotes) },
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+                NavigationDrawerItem(
                     label = { Text("Journals", style = MaterialTheme.typography.titleSmall) },
                     icon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) },
                     selected = journalsActive,
                     onClick = onOpenJournals,
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Archive", style = MaterialTheme.typography.titleSmall) },
+                    icon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
+                    selected = false,
+                    onClick = { onSelectListScope(FolioNoteListScope.Archive) },
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            if (trashCount > 0) "Trash ($trashCount)" else "Trash",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    },
+                    icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
+                    selected = trashActive,
+                    onClick = onOpenTrash,
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Mood Insights", style = MaterialTheme.typography.titleSmall) },
+                    icon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
+                    selected = false,
+                    onClick = onOpenInsights,
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Memory Gallery", style = MaterialTheme.typography.titleSmall) },
+                    icon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },
+                    selected = false,
+                    onClick = onOpenMemories,
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("Backup Workspace (.zip)", style = MaterialTheme.typography.titleSmall) },
+                    icon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                    selected = false,
+                    onClick = onExportWorkspaceZip,
                     colors = navColors,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(46.dp),
@@ -300,6 +381,61 @@ fun SidebarDrawerContent(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(46.dp),
                 )
+                NavigationDrawerItem(
+                    label = {
+                        Text(
+                            if (appLockEnabled) "App Lock (ON)" else "App Lock Security",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    },
+                    icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
+                    selected = appLockEnabled,
+                    onClick = onOpenAppLock,
+                    colors = navColors,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(46.dp),
+                )
+            }
+
+            if (facets.colors.isNotEmpty() || facets.tags.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (facets.colors.isNotEmpty()) {
+                        Text("Colors", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            facets.colors.forEach { cc ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.bgCanvas)
+                                        .clickable { onSelectListScope(FolioNoteListScope.Color(cc.color)) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(noteColorToCompose(cc.color)))
+                                    Text("${cc.count}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                    if (facets.tags.isNotEmpty()) {
+                        Text("Tags", style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            facets.tags.forEach { tc ->
+                                Text(
+                                    text = "#${tc.tag} (${tc.count})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accentPrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(palette.bgCanvas)
+                                        .clickable { onSelectListScope(FolioNoteListScope.Tag(tc.tag)) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = palette.borderHairline)

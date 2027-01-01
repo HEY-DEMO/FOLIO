@@ -5,7 +5,10 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, img, prelude::*, px,
 };
 
-use crate::app::actions::{OpenJournals, OpenNote, OpenSyncSettings, SaveNote, ToggleTheme};
+use crate::app::actions::{
+    OpenJournals, OpenNote, OpenSyncSettings, SaveNote, ToggleNoteList, ToggleProperties,
+    ToggleTheme,
+};
 use crate::app::sync::SyncStatus;
 use crate::app::theme::Theme;
 use crate::app::workspace::{TabId, WorkspaceState};
@@ -196,6 +199,12 @@ pub fn render_tab_bar(
                 }))
                 .child(icon_button("save-btn", "Save", theme, |window, cx| {
                     window.dispatch_action(Box::new(SaveNote), cx);
+                }))
+                .child(icon_button("note-list-toggle-btn", "List", theme, |window, cx| {
+                    window.dispatch_action(Box::new(ToggleNoteList), cx);
+                }))
+                .child(icon_button("props-toggle-btn", "Props", theme, |window, cx| {
+                    window.dispatch_action(Box::new(ToggleProperties), cx);
                 }))
                 .child(top_bar_sync_button(sync_status, theme))
                 .child(icon_button("theme-btn", theme_icon, theme, |window, cx| {

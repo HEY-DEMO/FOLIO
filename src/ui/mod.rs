@@ -1,6 +1,11 @@
 pub mod editor_view;
+pub mod format_toolbar;
+pub mod insights_gallery;
 pub mod journal_view;
+pub mod note_list_pane;
 pub mod primitives;
+pub mod properties_drawer;
+pub mod security_modals;
 pub mod sidebar;
 pub mod status_bar;
 pub mod sync_modal;
