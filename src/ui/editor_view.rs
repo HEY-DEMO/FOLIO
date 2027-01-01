@@ -30,7 +30,8 @@ use crate::core::markdown::{
     visible_byte_range_after_edit, wrap_line_with_schedule,
 };
 use crate::core::buffer::selection::Selection;
-use crate::core::note::Note;
+use crate::core::note::{Note, NoteId};
+use crate::storage::platform::canonical_path_key;
 use crate::storage::assets::{
     MemoryImageSource, image_dimensions, is_supported_image_path, resolve_markdown_asset_path,
     save_memory_image,
@@ -172,6 +173,12 @@ impl Default for RichRowGeom {
 }
 
 /// Thin GPUI adapter rendering a `Note`'s `TextBuffer` in Live Block mode or Raw Markdown mode.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum NoteStyleKey {
+    Path(PathBuf),
+    Scratch(NoteId),
+}
+
 pub struct EditorView {
     note: Entity<Note>,
     focus_handle: FocusHandle,
@@ -183,6 +190,7 @@ pub struct EditorView {
     rich_geom: HashMap<usize, RichRowGeom>,
     is_selecting: bool,
     active_typing: ActiveTypingStyle,
+    saved_typing_styles: HashMap<NoteStyleKey, ActiveTypingStyle>,
     pub raw_mode: bool,
     pub sync_folder: Option<PathBuf>,
     pub fallback_folder: PathBuf,
@@ -215,6 +223,7 @@ impl EditorView {
             rich_geom: HashMap::new(),
             is_selecting: false,
             active_typing: ActiveTypingStyle::default(),
+            saved_typing_styles: HashMap::new(),
             raw_mode: false,
             sync_folder,
             fallback_folder: default_notes_folder(),
@@ -268,7 +277,17 @@ impl EditorView {
         cx.notify();
     }
 
+    fn style_key_for_note(note: &Note) -> NoteStyleKey {
+        match &note.path {
+            Some(path) => NoteStyleKey::Path(canonical_path_key(path)),
+            None => NoteStyleKey::Scratch(note.id),
+        }
+    }
+
     pub fn set_note(&mut self, note: Entity<Note>, window: &mut Window, cx: &mut Context<Self>) {
+        let prev_key = Self::style_key_for_note(self.note.read(cx));
+        self.saved_typing_styles
+            .insert(prev_key, self.active_typing.clone());
         self.note = note;
         self.marked_range = None;
         self.line_layouts.clear();
@@ -278,6 +297,12 @@ impl EditorView {
         self.drag_x_percent = None;
         self.resize_start_x = None;
         self.resize_preview = None;
+        let next_key = Self::style_key_for_note(self.note.read(cx));
+        self.active_typing = self
+            .saved_typing_styles
+            .get(&next_key)
+            .cloned()
+            .unwrap_or_default();
         self.refresh_active_typing(cx);
         window.notify_text_input_changed(&self.focus_handle);
         cx.notify();
@@ -303,7 +328,7 @@ impl EditorView {
         }
     }
 
-    fn active_typing_style_at_cursor(&self, cx: &App) -> ActiveTypingStyle {
+    fn refresh_active_typing(&mut self, cx: &App) {
         let buf = self.note.read(cx).buffer();
         let sel = buf.selection();
         let offset = if sel.is_empty() {
@@ -311,11 +336,7 @@ impl EditorView {
         } else {
             sel.range().start
         };
-        ActiveTypingStyle::at_offset(&buf.text(), offset)
-    }
-
-    fn refresh_active_typing(&mut self, cx: &App) {
-        self.active_typing = self.active_typing_style_at_cursor(cx);
+        self.active_typing.sync_on_cursor_move(&buf.text(), offset);
     }
 
     pub fn apply_style_patch(
@@ -335,6 +356,8 @@ impl EditorView {
         if updated != raw {
             let new_sel = visible_byte_range_after_edit(&raw, sel, &updated);
             self.replace_whole_text_selection(&updated, new_sel, window, cx);
+            self.active_typing.apply_patch(patch);
+            cx.notify();
         }
     }
 
@@ -350,6 +373,8 @@ impl EditorView {
         if updated != raw {
             let new_sel = visible_byte_range_after_edit(&raw, sel, &updated);
             self.replace_whole_text_selection(&updated, new_sel, window, cx);
+            self.active_typing.clear();
+            cx.notify();
         }
     }
 
@@ -906,6 +931,10 @@ impl EntityInputHandler for EditorView {
 
         // In Live View, route edits through folio:meta preservation whenever active typing has
         // styles, cursor sits inside a span, or the document carries metadata footer spans.
+        if new_text == "\n" && !self.active_typing.style.is_empty() {
+            // Preserve the user's active font/size/style onto the new line without styling '\n' itself.
+            self.active_typing.explicit_override = true;
+        }
         if !self.raw_mode && self.marked_range.is_none() {
             let (raw, active_range) = {
                 let buf = self.note.read(cx).buffer();
@@ -916,7 +945,7 @@ impl EntityInputHandler for EditorView {
             let clamped_range = active_range.start.min(body.len())..active_range.end.min(body.len());
             let has_meta = !meta.styles.is_empty() || !meta.images.is_empty();
             let styled_typing = !new_text.is_empty()
-                && !new_text.contains('\n')
+                && new_text != "\n"
                 && clamped_range.is_empty()
                 && self.active_typing.should_insert_styled(&raw, clamped_range.start);
             if has_meta || styled_typing {

@@ -269,6 +269,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private var journalSavedBody = ""
     private var journalSavedMood: UByte? = null
     private val activeTyping = ActiveTypingStyle()
+    private val tabTypingStyles = mutableMapOf<String, ActiveTypingStyle>()
     private val tempUnlockedRaw = mutableMapOf<String, String>()
     private var backgroundedAtMs: Long? = null
 
@@ -931,7 +932,42 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun reloadJournalForDate(isoDate: String, weekAnchor: String = _state.value.weekAnchorIso) {
+    private fun typingStyleKey(st: FolioUiState): String? =
+        if (st.journalsActive || st.activeTab == null) {
+            st.selectedDateIso.takeIf { it.isNotEmpty() }?.let { "journal:$it" }
+        } else {
+            st.activeTab?.id?.let { "tab:$it" }
+        }
+
+    private fun saveCurrentTypingStyle(st: FolioUiState = _state.value) {
+        val key = typingStyleKey(st) ?: return
+        tabTypingStyles[key] = activeTyping.copy()
+    }
+
+    private fun restoreTypingStyle(key: String?, docText: String, cursorUtf16: Int): RichStyle {
+        val cached = key?.let { tabTypingStyles[it] }
+        if (cached != null) {
+            activeTyping.restoreFrom(cached)
+        } else {
+            val offset = cursorUtf16.coerceIn(0, docText.length)
+            val snapshot = if (docText.isEmpty()) {
+                RichStyle()
+            } else {
+                engine.activeTypingStyleAt(docText, offset.toUInt()).toRichStyle()
+            }
+            activeTyping.syncFrom(snapshot)
+        }
+        return activeTyping.style
+    }
+
+    private suspend fun reloadJournalForDate(
+        isoDate: String,
+        weekAnchor: String = _state.value.weekAnchorIso,
+        skipSaveCurrent: Boolean = false,
+    ) {
+        if (!skipSaveCurrent) {
+            saveCurrentTypingStyle(_state.value)
+        }
         val rawJournal = withContext(Dispatchers.IO) { engine.loadJournal(isoDate) }
         val (journal, nextLocked) = sanitizeLoadedJournal(rawJournal, _state.value.lockedDiskPaths)
         val spans = withContext(Dispatchers.IO) { engine.highlightMarkdown(journal.body) }
@@ -944,7 +980,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         journalSavedBody = journal.body
         journalSavedMood = journal.mood
         journalDirty = false
-        activeTyping.clear()
+        val restoredStyle = restoreTypingStyle("journal:$isoDate", journal.body, journal.body.length)
         _state.update {
             it.copy(
                 selectedDateIso = isoDate,
@@ -958,7 +994,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 favPickerOpen = false,
                 liveCursor = null,
                 selectedImageStartUtf16 = null,
-                activeStyle = RichStyle(),
+                activeStyle = restoredStyle,
                 lockedDiskPaths = nextLocked,
                 lockedNoteError = null,
             )
@@ -979,18 +1015,25 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openJournalsView() {
-        activeTyping.clear()
+        val prev = _state.value
+        saveCurrentTypingStyle(prev)
+        val targetIso = prev.selectedDateIso.ifEmpty { engine.todayIso() }
+        val restoredStyle = restoreTypingStyle(
+            "journal:$targetIso",
+            prev.journalValue.text,
+            prev.journalValue.selection.start,
+        )
         _state.update {
             it.copy(
                 journalsActive = true,
                 favPickerOpen = false,
                 liveCursor = null,
                 selectedImageStartUtf16 = null,
-                activeStyle = RichStyle(),
+                activeStyle = restoredStyle,
             )
         }
         viewModelScope.launch {
-            reloadJournalForDate(_state.value.selectedDateIso.ifEmpty { engine.todayIso() })
+            reloadJournalForDate(targetIso, skipSaveCurrent = true)
         }
     }
 
@@ -1078,7 +1121,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 journalSavedBody = created.body
                 journalSavedMood = created.mood
                 journalDirty = false
-                activeTyping.clear()
+                activeTyping.syncOnCursorMove(RichStyle())
                 _state.update {
                     it.copy(
                         journalState = created,
@@ -1088,7 +1131,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         journalRichBlocks = richBlocks,
                         liveCursor = null,
                         selectedImageStartUtf16 = null,
-                        activeStyle = RichStyle(),
+                        activeStyle = activeTyping.style,
                     )
                 }
                 refreshWeekAndSidebar()
@@ -1154,8 +1197,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (syncTypingFromCursor) {
             val offset = (syncTypingRawOffset ?: newValue.selection.start).coerceIn(0, newText.length)
             val snapshot = engine.activeTypingStyleAt(newText, offset.toUInt()).toRichStyle()
-            activeTyping.syncFrom(snapshot)
-            activeStyle = snapshot
+            activeTyping.syncOnCursorMove(snapshot)
+            activeStyle = activeTyping.style
         }
         val isJournal = st.journalsActive || st.activeTab == null
         if (isJournal) {
@@ -1201,6 +1244,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val oldValue = st.journalValue
         val textChanged = next.text != oldValue.text
         var prepared = next
+        if (textChanged && next.text.count { it == '\n' } > oldValue.text.count { it == '\n' }) {
+            activeTyping.promoteOverrideIfStyled()
+        }
         if (textChanged && st.rawMode) {
             prepared = applyActiveTypingToRawEdit(oldValue.text, oldValue.selection, next, activeTyping.style)
         }
@@ -1233,9 +1279,12 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             val rawEdit = transform.mapVisibleEdit(newVisible) ?: return
             val docStart = (start + rawEdit.start).coerceIn(0, docText.length)
             val docEnd = (start + rawEdit.end).coerceIn(docStart, docText.length)
+            if (rawEdit.inserted.contains('\n')) {
+                activeTyping.promoteOverrideIfStyled()
+            }
             val styledInsert = docStart == docEnd &&
                 rawEdit.inserted.isNotEmpty() &&
-                !rawEdit.inserted.contains('\n') &&
+                rawEdit.inserted != "\n" &&
                 shouldRouteStyledInsert(docText, docStart, activeTyping.style)
             val edit = if (styledInsert) {
                 engine.insertStyledText(
@@ -1700,7 +1749,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             stats = FolioTextStats(1u, 1u, 0u, 0u, 1u),
             richBlocks = mapRichBlocks(engine.richDocument("")),
         )
-        activeTyping.clear()
+        saveCurrentTypingStyle(_state.value)
+        activeTyping.syncFrom(RichStyle())
         history.visit(id)
         _state.update {
             it.copy(
@@ -1717,7 +1767,15 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectTab(tabId: Long) {
-        activeTyping.clear()
+        val prev = _state.value
+        saveCurrentTypingStyle(prev)
+        val targetTab = prev.tabs.firstOrNull { it.id == tabId }
+        val restoredStyle = if (targetTab != null) {
+            restoreTypingStyle("tab:$tabId", targetTab.value.text, targetTab.value.selection.start)
+        } else {
+            activeTyping.syncFrom(RichStyle())
+            RichStyle()
+        }
         history.visit(tabId)
         _state.update {
             it.copy(
@@ -1727,7 +1785,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 canGoForward = history.canGoForward(),
                 liveCursor = null,
                 selectedImageStartUtf16 = null,
-                activeStyle = RichStyle(),
+                activeStyle = restoredStyle,
             )
         }
     }
@@ -1742,9 +1800,23 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun forceCloseTab(tabId: Long) {
+        tabTypingStyles.remove("tab:$tabId")
         history.remove(tabId)
-        val remaining = _state.value.tabs.filterNot { it.id == tabId }
-        val nextActive = if (_state.value.activeTabId == tabId) remaining.lastOrNull()?.id else _state.value.activeTabId
+        val prev = _state.value
+        val remaining = prev.tabs.filterNot { it.id == tabId }
+        val closingActive = prev.activeTabId == tabId
+        val nextActive = if (closingActive) remaining.lastOrNull()?.id else prev.activeTabId
+        val restoredStyle = if (closingActive) {
+            val nextTab = nextActive?.let { id -> remaining.firstOrNull { it.id == id } }
+            if (nextTab != null) {
+                restoreTypingStyle("tab:${nextTab.id}", nextTab.value.text, nextTab.value.selection.start)
+            } else {
+                val journalKey = prev.selectedDateIso.takeIf { it.isNotEmpty() }?.let { "journal:$it" }
+                restoreTypingStyle(journalKey, prev.journalValue.text, prev.journalValue.selection.start)
+            }
+        } else {
+            prev.activeStyle
+        }
         _state.update {
             it.copy(
                 pendingModal = null,
@@ -1755,6 +1827,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 canGoForward = history.canGoForward(),
                 liveCursor = null,
                 selectedImageStartUtf16 = null,
+                activeStyle = restoredStyle,
             )
         }
     }
@@ -1809,7 +1882,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     stats = stats,
                     richBlocks = richBlocks,
                 )
-                activeTyping.clear()
+                saveCurrentTypingStyle(_state.value)
+                val restoredStyle = restoreTypingStyle("tab:$id", normalized, 0)
                 history.visit(id)
                 _state.update {
                     it.copy(
@@ -1820,7 +1894,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                         canGoForward = history.canGoForward(),
                         liveCursor = null,
                         selectedImageStartUtf16 = null,
-                        activeStyle = RichStyle(),
+                        activeStyle = restoredStyle,
                     )
                 }
             }.onFailure { err ->
@@ -1862,7 +1936,8 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             stats = stats,
             richBlocks = richBlocks,
         )
-        activeTyping.clear()
+        saveCurrentTypingStyle(_state.value)
+        val restoredStyle = restoreTypingStyle("tab:$id", normalized, 0)
         history.visit(id)
         _state.update {
             it.copy(
@@ -1873,7 +1948,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 canGoForward = history.canGoForward(),
                 liveCursor = null,
                 selectedImageStartUtf16 = null,
-                activeStyle = RichStyle(),
+                activeStyle = restoredStyle,
                 lockedDiskPaths = nextLocked,
                 lockedNoteError = null,
             )
@@ -1886,6 +1961,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val oldValue = tab.value
         val textChanged = next.text != oldValue.text
         var prepared = next
+        if (textChanged && next.text.count { it == '\n' } > oldValue.text.count { it == '\n' }) {
+            activeTyping.promoteOverrideIfStyled()
+        }
         if (textChanged && st.rawMode) {
             prepared = applyActiveTypingToRawEdit(oldValue.text, oldValue.selection, next, activeTyping.style)
         }

@@ -66,20 +66,51 @@ data class StylePatch(
 /**
  * Active Typing Style for typed text when the cursor has no selection (ADR 0010).
  */
-class ActiveTypingStyle(initial: RichStyle = RichStyle()) {
+class ActiveTypingStyle(
+    initial: RichStyle = RichStyle(),
+    hasExplicitOverride: Boolean = false,
+) {
     var style: RichStyle = initial
         private set
 
+    var hasExplicitOverride: Boolean = hasExplicitOverride
+        private set
+
+    fun copy(): ActiveTypingStyle = ActiveTypingStyle(style, hasExplicitOverride)
+
+    fun restoreFrom(other: ActiveTypingStyle) {
+        style = other.style
+        hasExplicitOverride = other.hasExplicitOverride
+    }
+
+    fun promoteOverrideIfStyled() {
+        if (!style.isEmpty) {
+            hasExplicitOverride = true
+        }
+    }
+
     fun syncFrom(next: RichStyle) {
         style = next
+        hasExplicitOverride = false
+    }
+
+    fun syncOnCursorMove(spanStyleAtCursor: RichStyle) {
+        if (!spanStyleAtCursor.isEmpty) {
+            style = spanStyleAtCursor
+            hasExplicitOverride = false
+        } else if (!hasExplicitOverride) {
+            style = RichStyle()
+        }
     }
 
     fun applyPatch(patch: StylePatch) {
         style = style.merge(patch)
+        hasExplicitOverride = true
     }
 
     fun clear() {
         style = RichStyle()
+        hasExplicitOverride = true
     }
 
     fun shouldInsertStyled(spanStyleAtCursor: RichStyle): Boolean =
