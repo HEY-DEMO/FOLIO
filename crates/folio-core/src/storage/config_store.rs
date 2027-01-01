@@ -46,6 +46,48 @@ impl Default for SyncConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DailyJournalReminderConfig {
+    pub enabled: bool,
+    pub hour: u8,
+    pub minute: u8,
+}
+
+impl Default for DailyJournalReminderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hour: 20,
+            minute: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppLockConfig {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_hash_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_salt_b64: Option<String>,
+    pub idle_lock_minutes: u32,
+    pub allow_biometric: bool,
+}
+
+impl Default for AppLockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            pin_hash_b64: None,
+            pin_salt_b64: None,
+            idle_lock_minutes: 5,
+            allow_biometric: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredConfig {
@@ -53,11 +95,19 @@ pub struct StoredConfig {
     pub ui_font_family: String,
     pub editor_font_size: f32,
     pub editor_line_height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_text_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor_accent_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_highlight_color: Option<String>,
     pub tab_size: usize,
     pub dark_mode: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub favorites: Vec<PathBuf>,
     pub favorite_categories: Vec<FavoriteCategory>,
+    pub daily_reminder: DailyJournalReminderConfig,
+    pub app_lock: AppLockConfig,
     pub sync: SyncConfig,
 }
 
@@ -74,10 +124,15 @@ impl Default for StoredConfig {
             ui_font_family: ".SystemUIFont".to_owned(),
             editor_font_size: 15.0,
             editor_line_height: 24.0,
+            editor_text_color: None,
+            editor_accent_color: None,
+            default_highlight_color: None,
             tab_size: 4,
             dark_mode: true,
             favorites: Vec::new(),
             favorite_categories: Vec::new(),
+            daily_reminder: DailyJournalReminderConfig::default(),
+            app_lock: AppLockConfig::default(),
             sync: SyncConfig::default(),
         }
     }
@@ -200,5 +255,29 @@ mod tests {
         let reloaded = load_config_at(&path).unwrap();
         assert_eq!(reloaded.favorite_categories.len(), 2);
         assert_eq!(reloaded.favorite_categories[1].name, "Work");
+    }
+
+    #[test]
+    fn roundtrips_typography_and_color_defaults_and_stays_backwards_compatible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+
+        std::fs::write(&path, "editor_font_size = 17.5\ndark_mode = false\n").unwrap();
+        let legacy = load_config_at(&path).unwrap();
+        assert_eq!(legacy.editor_font_size, 17.5);
+        assert_eq!(legacy.editor_text_color, None);
+
+        let updated = StoredConfig {
+            editor_font_family: "Georgia".to_owned(),
+            editor_font_size: 18.0,
+            editor_line_height: 28.0,
+            editor_text_color: Some("#f8fafc".to_owned()),
+            editor_accent_color: Some("#38bdf8".to_owned()),
+            default_highlight_color: Some("#fef08a".to_owned()),
+            ..legacy
+        };
+        save_config_at(&path, &updated).unwrap();
+        let reloaded = load_config_at(&path).unwrap();
+        assert_eq!(reloaded, updated);
     }
 }

@@ -10,8 +10,13 @@ default = []
 keyring-store = ["dep:keyring"]
 
 [dependencies]
+aws-lc-rs = "1.19"
+base64 = "0.23"
 chrono = "0.4"
+crc32fast = "1.5"
 dirs = "6.0"
+flate2 = "1.1"
+image = "0.25"
 keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service"], optional = true }
 pulldown-cmark = "0.13.6"
 ropey = "1.6.1"
@@ -21,6 +26,7 @@ thiserror = "2.0"
 toml = "0.8"
 unicode-segmentation = "1.13"
 ureq = { version = "3.0", features = ["json"] }
+zeroize = "1.9"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 git2 = { version = "0.20", default-features = false, features = ["https", "vendored-libgit2"] }

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use chrono::Utc;
 use git2::{
@@ -6,6 +6,7 @@ use git2::{
     Tree, build::CheckoutBuilder,
 };
 
+use super::assets::is_supported_image_path;
 use super::error::StorageError;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +29,46 @@ pub fn is_markdown_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
+}
+
+fn is_folio_internal_path(path: &Path) -> bool {
+    matches!(
+        path.components().next(),
+        Some(Component::Normal(name)) if name.to_string_lossy().eq_ignore_ascii_case(".folio")
+    )
+}
+
+fn is_syncable_folio_state_path(path: &Path) -> bool {
+    let mut comps = path.components();
+    let Some(Component::Normal(first)) = comps.next() else {
+        return false;
+    };
+    if !first.to_string_lossy().eq_ignore_ascii_case(".folio") {
+        return false;
+    }
+    matches!(
+        comps.next(),
+        Some(Component::Normal(sub))
+            if sub.to_string_lossy().eq_ignore_ascii_case("trash")
+                || sub.to_string_lossy().eq_ignore_ascii_case("history")
+    )
+}
+
+pub fn is_syncable_path(path: &Path) -> bool {
+    if is_syncable_folio_state_path(path) {
+        return true;
+    }
+    if is_folio_internal_path(path) {
+        return false;
+    }
+    if is_markdown_path(path) {
+        return true;
+    }
+    let in_assets = matches!(
+        path.components().next(),
+        Some(Component::Normal(name)) if name.to_string_lossy().eq_ignore_ascii_case("assets")
+    );
+    in_assets && is_supported_image_path(path)
 }
 
 fn make_callbacks<'a>(token: Option<&'a str>) -> RemoteCallbacks<'a> {
@@ -60,7 +101,7 @@ fn stage_markdown_changes(repo: &Repository) -> Result<bool, StorageError> {
             continue;
         };
         let rel_path = Path::new(rel_str);
-        if !is_markdown_path(rel_path) {
+        if !is_syncable_path(rel_path) {
             continue;
         }
         let st = entry.status();
@@ -204,6 +245,7 @@ fn collect_tree_diff_paths(
         match delta.status() {
             Delta::Deleted => {
                 if let Some(p) = delta.old_file().path()
+                    && !is_folio_internal_path(p)
                     && is_markdown_path(p)
                 {
                     outcome.deleted_paths.push(sync_folder.join(p));
@@ -211,11 +253,13 @@ fn collect_tree_diff_paths(
             }
             Delta::Renamed => {
                 if let Some(old_p) = delta.old_file().path()
+                    && !is_folio_internal_path(old_p)
                     && is_markdown_path(old_p)
                 {
                     outcome.deleted_paths.push(sync_folder.join(old_p));
                 }
                 if let Some(new_p) = delta.new_file().path()
+                    && !is_folio_internal_path(new_p)
                     && is_markdown_path(new_p)
                 {
                     outcome.updated_paths.push(sync_folder.join(new_p));
@@ -223,6 +267,7 @@ fn collect_tree_diff_paths(
             }
             Delta::Added | Delta::Modified | Delta::Copied | Delta::Typechange => {
                 if let Some(p) = delta.new_file().path()
+                    && !is_folio_internal_path(p)
                     && is_markdown_path(p)
                 {
                     outcome.updated_paths.push(sync_folder.join(p));
@@ -277,7 +322,7 @@ pub fn has_pending_sync(sync_folder: &Path) -> Result<bool, StorageError> {
         let Some(rel_str) = entry.path() else {
             continue;
         };
-        if !is_markdown_path(Path::new(rel_str)) {
+        if !is_syncable_path(Path::new(rel_str)) {
             continue;
         }
         let st = entry.status();
@@ -846,5 +891,69 @@ mod tests {
         assert!(msg.contains("HTTP 403"));
         assert!(msg.contains("Contents: Read and write"));
         assert!(msg.contains("repo"));
+    }
+
+    #[test]
+    fn syncs_memory_images_in_assets_across_remotes_and_ignores_root_binaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote_dir = dir.path().join("remote.git");
+        let remote_repo = Repository::init_bare(&remote_dir).unwrap();
+        remote_repo.set_head("refs/heads/main").unwrap();
+
+        let dev_a = dir.path().join("dev_a");
+        let dev_b = dir.path().join("dev_b");
+        link_sync_folder(&dev_a, remote_dir.to_str().unwrap(), None, "A", "a@ex.com").unwrap();
+
+        // Stray non-md binary at root is ignored; assets/*.png is tracked & pushed
+        fs::write(dev_a.join("ignored.bin"), [9, 8, 7]).unwrap();
+        fs::create_dir_all(dev_a.join("assets")).unwrap();
+        fs::write(dev_a.join("assets/day1.png"), [137, 80, 78, 71]).unwrap();
+        fs::write(dev_a.join("day1.md"), "![day1](assets/day1.png)\n").unwrap();
+
+        assert!(has_pending_sync(&dev_a).unwrap());
+        let pushed = commit_and_push(&dev_a, None, "A", "a@ex.com").unwrap();
+        assert_eq!(pushed, PushOutcome::Pushed { commit_created: true });
+
+        link_sync_folder(&dev_b, remote_dir.to_str().unwrap(), None, "B", "b@ex.com").unwrap();
+        assert_eq!(fs::read(dev_b.join("assets/day1.png")).unwrap(), vec![137, 80, 78, 71]);
+        assert!(!dev_b.join("ignored.bin").exists());
+    }
+
+    #[test]
+    fn syncs_folio_trash_and_history_across_remotes_while_ignoring_index_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote_dir = dir.path().join("remote.git");
+        let remote_repo = Repository::init_bare(&remote_dir).unwrap();
+        remote_repo.set_head("refs/heads/main").unwrap();
+
+        let dev_a = dir.path().join("dev_a");
+        let dev_b = dir.path().join("dev_b");
+        link_sync_folder(&dev_a, remote_dir.to_str().unwrap(), None, "A", "a@ex.com").unwrap();
+
+        fs::create_dir_all(dev_a.join(".folio/trash/1700-alpha")).unwrap();
+        fs::create_dir_all(dev_a.join(".folio/history/beta-1234")).unwrap();
+        fs::write(
+            dev_a.join(".folio/trash/1700-alpha/meta.json"),
+            r#"{"id":"1700-alpha"}"#,
+        )
+        .unwrap();
+        fs::write(dev_a.join(".folio/trash/1700-alpha/payload.md"), "# Alpha").unwrap();
+        fs::write(
+            dev_a.join(".folio/history/beta-1234/0001.json"),
+            r#"{"rev_id":"0001"}"#,
+        )
+        .unwrap();
+        fs::write(dev_a.join(".folio/history/beta-1234/0001.md"), "# Beta v1").unwrap();
+        fs::write(dev_a.join(".folio/index.json"), "{}").unwrap();
+
+        let pushed = commit_and_push(&dev_a, None, "A", "a@ex.com").unwrap();
+        assert_eq!(pushed, PushOutcome::Pushed { commit_created: true });
+
+        link_sync_folder(&dev_b, remote_dir.to_str().unwrap(), None, "B", "b@ex.com").unwrap();
+        assert!(dev_b.join(".folio/trash/1700-alpha/meta.json").is_file());
+        assert!(dev_b.join(".folio/trash/1700-alpha/payload.md").is_file());
+        assert!(dev_b.join(".folio/history/beta-1234/0001.json").is_file());
+        assert!(dev_b.join(".folio/history/beta-1234/0001.md").is_file());
+        assert!(!dev_b.join(".folio/index.json").exists());
     }
 }

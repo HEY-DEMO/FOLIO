@@ -1,0 +1,570 @@
+use std::ops::Range;
+
+use super::rich::{RichTextLine, StyledRun};
+
+/// A horizontal span available for text on one visual line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineRegion {
+    pub x_start: f32,
+    pub max_width: f32,
+}
+
+/// A contiguous slice of one styled run placed at an x offset on a visual line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualPiece {
+    pub run_index: usize,
+    /// Byte range inside `RichTextLine::runs[run_index].visible_text`.
+    pub range: Range<usize>,
+    pub x: f32,
+    pub width: f32,
+}
+
+/// One visual line after soft wrapping, possibly flowing across several regions.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualLine {
+    pub raw_line_index: usize,
+    pub x_start: f32,
+    pub width: f32,
+    pub pieces: Vec<VisualPiece>,
+}
+
+/// Computes the horizontal regions left free beside a `Memory` image when it wraps
+/// text in Square mode. `x_percent` slides the image from 0 (Left) to 100 (Right)
+/// across the free horizontal space. Regions narrower than `min_region_width` are
+/// omitted so words don't shatter into tiny fragments.
+pub fn square_wrap_regions_min(
+    container_width: f32,
+    image_width: f32,
+    x_percent: u8,
+    gutter: f32,
+    min_region_width: f32,
+) -> Vec<LineRegion> {
+    let container = container_width.max(0.0);
+    if container <= 0.0 {
+        return Vec::new();
+    }
+    if image_width <= 0.0 {
+        return vec![LineRegion {
+            x_start: 0.0,
+            max_width: container,
+        }];
+    }
+    let w = image_width.min(container);
+    let pct = f32::from(x_percent.min(100)) / 100.0;
+    let free = (container - w).max(0.0);
+    let img_left = free * pct;
+    let img_right = img_left + w;
+    let min_w = min_region_width.max(1.0);
+
+    let mut regions = Vec::new();
+    let left_width = (img_left - gutter).max(0.0);
+    if left_width >= min_w {
+        regions.push(LineRegion {
+            x_start: 0.0,
+            max_width: left_width,
+        });
+    }
+    let right_start = img_right + gutter;
+    let right_width = (container - right_start).max(0.0);
+    if right_width >= min_w {
+        regions.push(LineRegion {
+            x_start: right_start,
+            max_width: right_width,
+        });
+    }
+    regions
+}
+
+/// Computes all horizontal regions left free beside a `Memory` image (>= 1px).
+pub fn square_wrap_regions(
+    container_width: f32,
+    image_width: f32,
+    x_percent: u8,
+    gutter: f32,
+) -> Vec<LineRegion> {
+    square_wrap_regions_min(container_width, image_width, x_percent, gutter, 1.0)
+}
+
+#[derive(Clone, Copy)]
+struct Atom {
+    run_index: usize,
+    byte_start: usize,
+    byte_len: usize,
+    is_space: bool,
+}
+
+struct Layouter<'a> {
+    line: &'a RichTextLine,
+    wrap_lines_count: usize,
+    wrap_regions: &'a [LineRegion],
+    full_regions: &'a [LineRegion],
+    default_font_size: f32,
+    measure: &'a mut dyn FnMut(&StyledRun, &str, f32) -> f32,
+    visual_lines: Vec<VisualLine>,
+    region_idx: usize,
+    cur_x: f32,
+    line_x_start: f32,
+    pieces: Vec<VisualPiece>,
+    region_has_content: bool,
+}
+
+impl<'a> Layouter<'a> {
+    fn active_regions(&self) -> &'a [LineRegion] {
+        if self.visual_lines.len() < self.wrap_lines_count && !self.wrap_regions.is_empty() {
+            self.wrap_regions
+        } else {
+            self.full_regions
+        }
+    }
+
+    fn region(&self) -> LineRegion {
+        self.active_regions()[self.region_idx]
+    }
+
+    fn region_end(&self) -> f32 {
+        let r = self.region();
+        r.x_start + r.max_width
+    }
+
+    fn measure_atoms(&mut self, atoms: &[Atom]) -> f32 {
+        let mut total = 0.0;
+        let mut i = 0;
+        while i < atoms.len() {
+            let run_index = atoms[i].run_index;
+            let mut end = atoms[i].byte_start + atoms[i].byte_len;
+            let mut j = i + 1;
+            while j < atoms.len() && atoms[j].run_index == run_index && atoms[j].byte_start == end
+            {
+                end = atoms[j].byte_start + atoms[j].byte_len;
+                j += 1;
+            }
+            let run = &self.line.runs[run_index];
+            let size = run.style.font_size.unwrap_or(self.default_font_size);
+            total += (self.measure)(run, &run.visible_text[atoms[i].byte_start..end], size);
+            i = j;
+        }
+        total
+    }
+
+    fn append_atoms(&mut self, atoms: &[Atom]) {
+        let mut i = 0;
+        while i < atoms.len() {
+            let run_index = atoms[i].run_index;
+            let start = atoms[i].byte_start;
+            let mut end = start + atoms[i].byte_len;
+            let mut j = i + 1;
+            while j < atoms.len() && atoms[j].run_index == run_index && atoms[j].byte_start == end
+            {
+                end = atoms[j].byte_start + atoms[j].byte_len;
+                j += 1;
+            }
+            let run = &self.line.runs[run_index];
+            let size = run.style.font_size.unwrap_or(self.default_font_size);
+            let w = (self.measure)(run, &run.visible_text[start..end], size);
+            let merge_with_last = self.pieces.last().is_some_and(|last| {
+                last.run_index == run_index
+                    && last.range.end == start
+                    && (last.x + last.width - self.cur_x).abs() < 0.01
+            });
+            if merge_with_last {
+                if let Some(last) = self.pieces.last_mut() {
+                    last.range.end = end;
+                    last.width += w;
+                }
+            } else {
+                self.pieces.push(VisualPiece {
+                    run_index,
+                    range: start..end,
+                    x: self.cur_x,
+                    width: w,
+                });
+            }
+            self.cur_x += w;
+            i = j;
+        }
+    }
+
+    fn flush_current_line(&mut self) {
+        let pieces = std::mem::take(&mut self.pieces);
+        if pieces.is_empty() {
+            return;
+        }
+        let width = pieces
+            .last()
+            .map(|p| (p.x + p.width - self.line_x_start).max(0.0))
+            .unwrap_or(0.0);
+        self.visual_lines.push(VisualLine {
+            raw_line_index: self.line.raw_line_index,
+            x_start: self.line_x_start,
+            width,
+            pieces,
+        });
+    }
+
+    fn start_new_line(&mut self) {
+        self.flush_current_line();
+        self.region_idx = 0;
+        let active = self.active_regions();
+        self.line_x_start = active[0].x_start;
+        self.cur_x = self.line_x_start;
+        self.region_has_content = false;
+    }
+
+    fn advance_region_or_line(&mut self) {
+        let regions_len = self.active_regions().len();
+        if self.region_idx + 1 < regions_len {
+            self.region_idx += 1;
+            self.cur_x = self.active_regions()[self.region_idx].x_start;
+            self.region_has_content = false;
+        } else {
+            self.start_new_line();
+        }
+    }
+
+    fn hard_break_word(&mut self, word_atoms: &[Atom]) {
+        for atom in word_atoms {
+            let w = self.measure_atoms(std::slice::from_ref(atom));
+            if self.region_has_content && self.cur_x + w > self.region_end() + 0.01 {
+                self.advance_region_or_line();
+            }
+            self.append_atoms(std::slice::from_ref(atom));
+            self.region_has_content = true;
+        }
+    }
+
+    fn place_word(
+        &mut self,
+        word_atoms: &[Atom],
+        word_width: f32,
+        space_atoms: &[Atom],
+        space_width: f32,
+    ) {
+        if self.region_has_content {
+            if self.cur_x + space_width + word_width <= self.region_end() + 0.01 {
+                if !space_atoms.is_empty() {
+                    self.append_atoms(space_atoms);
+                }
+                self.append_atoms(word_atoms);
+                return;
+            }
+            self.advance_region_or_line();
+        }
+
+        let found_in_rest = {
+            let active = self.active_regions();
+            (self.region_idx..active.len())
+                .find(|&i| word_width <= active[i].max_width + 0.01)
+                .map(|idx| (idx, active[idx].x_start))
+        };
+        if let Some((idx, x_start)) = found_in_rest {
+            self.region_idx = idx;
+            self.cur_x = x_start;
+            self.append_atoms(word_atoms);
+            self.region_has_content = true;
+            return;
+        }
+
+        if !(self.region_idx == 0 && self.pieces.is_empty()) {
+            self.start_new_line();
+            let found_on_new = {
+                let active = self.active_regions();
+                (0..active.len())
+                    .find(|&i| word_width <= active[i].max_width + 0.01)
+                    .map(|idx| (idx, active[idx].x_start))
+            };
+            if let Some((idx, x_start)) = found_on_new {
+                self.region_idx = idx;
+                self.cur_x = x_start;
+                self.append_atoms(word_atoms);
+                self.region_has_content = true;
+                return;
+            }
+        }
+        self.hard_break_word(word_atoms);
+    }
+}
+
+/// Soft-wraps one parsed line across `wrap_regions` for its first `wrap_lines_count`
+/// visual lines, then expands to `full_regions` below the wrapped height.
+pub fn wrap_line_with_schedule(
+    line: &RichTextLine,
+    wrap_lines_count: usize,
+    wrap_regions: &[LineRegion],
+    full_regions: &[LineRegion],
+    default_font_size: f32,
+    measure: &mut dyn FnMut(&StyledRun, &str, f32) -> f32,
+) -> Vec<VisualLine> {
+    let fallback = [LineRegion {
+        x_start: 0.0,
+        max_width: f32::INFINITY,
+    }];
+    let full = if full_regions.is_empty() {
+        &fallback[..]
+    } else {
+        full_regions
+    };
+    let wrap = if wrap_regions.is_empty() {
+        full
+    } else {
+        wrap_regions
+    };
+    let first_region_x = if wrap_lines_count > 0 && !wrap_regions.is_empty() {
+        wrap[0].x_start
+    } else {
+        full[0].x_start
+    };
+
+    let mut atoms: Vec<Atom> = Vec::new();
+    for (run_index, run) in line.runs.iter().enumerate() {
+        for (byte_idx, ch) in run.visible_text.char_indices() {
+            atoms.push(Atom {
+                run_index,
+                byte_start: byte_idx,
+                byte_len: ch.len_utf8(),
+                is_space: ch.is_whitespace(),
+            });
+        }
+    }
+    if atoms.is_empty() {
+        return vec![VisualLine {
+            raw_line_index: line.raw_line_index,
+            x_start: first_region_x,
+            width: 0.0,
+            pieces: Vec::new(),
+        }];
+    }
+
+    let mut layouter = Layouter {
+        line,
+        wrap_lines_count,
+        wrap_regions: wrap,
+        full_regions: full,
+        default_font_size,
+        measure,
+        visual_lines: Vec::new(),
+        region_idx: 0,
+        cur_x: first_region_x,
+        line_x_start: first_region_x,
+        pieces: Vec::new(),
+        region_has_content: false,
+    };
+
+    let mut i = 0;
+    let mut pending_space: Vec<Atom> = Vec::new();
+    while i < atoms.len() {
+        if atoms[i].is_space {
+            pending_space.push(atoms[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < atoms.len() && !atoms[i].is_space {
+            i += 1;
+        }
+        let word_atoms = &atoms[start..i];
+        let word_width = layouter.measure_atoms(word_atoms);
+        let space_width = if pending_space.is_empty() {
+            0.0
+        } else {
+            layouter.measure_atoms(&pending_space)
+        };
+        let space_atoms = pending_space.as_slice();
+        layouter.place_word(word_atoms, word_width, space_atoms, space_width);
+        pending_space.clear();
+    }
+
+    layouter.flush_current_line();
+    let mut result = layouter.visual_lines;
+    if result.is_empty() {
+        result.push(VisualLine {
+            raw_line_index: line.raw_line_index,
+            x_start: first_region_x,
+            width: 0.0,
+            pieces: Vec::new(),
+        });
+    }
+    result
+}
+
+/// Soft-wraps one parsed line into visual lines that fit the given horizontal regions.
+/// Words break at whitespace when possible and hard-break between characters when a word
+/// is wider than every region. Each run is measured at its own `font-size`.
+pub fn wrap_line_with_regions(
+    line: &RichTextLine,
+    regions: &[LineRegion],
+    default_font_size: f32,
+    measure: &mut dyn FnMut(&str, f32) -> f32,
+) -> Vec<VisualLine> {
+    wrap_line_with_schedule(
+        line,
+        usize::MAX,
+        regions,
+        regions,
+        default_font_size,
+        &mut |_, text, size| measure(text, size),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::markdown::rich::{DocBlock, parse_rich_blocks};
+
+    fn rich_line(md: &str) -> RichTextLine {
+        match parse_rich_blocks(md).into_iter().next().unwrap() {
+            DocBlock::Text { lines, .. } => lines[0].clone(),
+            other => panic!("expected text block, got {other:?}"),
+        }
+    }
+
+    fn line_text(line: &RichTextLine, visual: &VisualLine) -> String {
+        visual
+            .pieces
+            .iter()
+            .map(|p| &line.runs[p.run_index].visible_text[p.range.clone()])
+            .collect()
+    }
+
+    #[test]
+    fn square_wrap_regions_cover_remaining_sides_and_break_full_width() {
+        assert_eq!(
+            square_wrap_regions(800.0, 300.0, 0, 12.0),
+            vec![LineRegion {
+                x_start: 312.0,
+                max_width: 488.0
+            }]
+        );
+        assert_eq!(
+            square_wrap_regions(800.0, 300.0, 100, 12.0),
+            vec![LineRegion {
+                x_start: 0.0,
+                max_width: 488.0
+            }]
+        );
+        assert_eq!(
+            square_wrap_regions(800.0, 300.0, 25, 12.0),
+            vec![
+                LineRegion {
+                    x_start: 0.0,
+                    max_width: 113.0
+                },
+                LineRegion {
+                    x_start: 437.0,
+                    max_width: 363.0
+                },
+            ]
+        );
+        assert!(square_wrap_regions(800.0, 900.0, 50, 12.0).is_empty());
+        assert_eq!(
+            square_wrap_regions(800.0, 0.0, 50, 12.0),
+            vec![LineRegion {
+                x_start: 0.0,
+                max_width: 800.0
+            }]
+        );
+    }
+
+    #[test]
+    fn soft_wraps_words_to_width_and_hard_breaks_long_words() {
+        let line = rich_line("one two three four");
+        let regions = [LineRegion {
+            x_start: 0.0,
+            max_width: 90.0,
+        }];
+        let mut measure = |text: &str, size: f32| text.chars().count() as f32 * size;
+        let visual = wrap_line_with_regions(&line, &regions, 10.0, &mut measure);
+        let texts: Vec<String> = visual.iter().map(|v| line_text(&line, v)).collect();
+        assert_eq!(texts, vec!["one two", "three", "four"]);
+        assert_eq!(visual[0].x_start, 0.0);
+        assert_eq!(visual[0].width, 70.0);
+        assert_eq!(visual[1].width, 50.0);
+        assert_eq!(visual[1].pieces[0].range.start, 8);
+
+        let long = rich_line("abcdefghijkl");
+        let mut measure = |text: &str, _size: f32| text.chars().count() as f32 * 10.0;
+        let visual = wrap_line_with_regions(&long, &regions, 10.0, &mut measure);
+        let texts: Vec<String> = visual.iter().map(|v| line_text(&long, v)).collect();
+        assert_eq!(texts, vec!["abcdefghi", "jkl"]);
+    }
+
+    #[test]
+    fn flows_text_across_square_wrap_regions_before_starting_a_new_line() {
+        let line = rich_line("aa bb cc dd ee");
+        let regions = [
+            LineRegion {
+                x_start: 0.0,
+                max_width: 60.0,
+            },
+            LineRegion {
+                x_start: 100.0,
+                max_width: 70.0,
+            },
+        ];
+        let mut measure = |text: &str, _size: f32| text.chars().count() as f32 * 10.0;
+        let visual = wrap_line_with_regions(&line, &regions, 10.0, &mut measure);
+
+        assert_eq!(visual.len(), 2);
+        assert_eq!(line_text(&line, &visual[0]), "aa bbcc dd");
+        let placed: Vec<(&str, f32)> = visual[0]
+            .pieces
+            .iter()
+            .map(|p| {
+                (
+                    &line.runs[p.run_index].visible_text[p.range.clone()],
+                    p.x,
+                )
+            })
+            .collect();
+        assert_eq!(placed, vec![("aa bb", 0.0), ("cc dd", 100.0)]);
+        assert_eq!(visual[0].width, 150.0);
+        assert_eq!(line_text(&line, &visual[1]), "ee");
+        assert_eq!(visual[1].x_start, 0.0);
+    }
+
+    #[test]
+    fn measures_each_run_at_its_own_font_size() {
+        let line = rich_line("hi <span style=\"font-size:20px\">big</span> end");
+        let regions = [LineRegion {
+            x_start: 0.0,
+            max_width: 100.0,
+        }];
+        let mut seen_sizes: Vec<f32> = Vec::new();
+        let mut measure = |text: &str, size: f32| {
+            seen_sizes.push(size);
+            text.chars().count() as f32 * size
+        };
+        let visual = wrap_line_with_regions(&line, &regions, 10.0, &mut measure);
+        let texts: Vec<String> = visual.iter().map(|v| line_text(&line, v)).collect();
+        assert_eq!(texts, vec!["hi big", "end"]);
+        assert!(seen_sizes.contains(&20.0));
+        assert!(seen_sizes.contains(&10.0));
+    }
+
+    #[test]
+    fn wrap_line_with_schedule_transitions_from_square_side_to_full_width_and_skips_narrow_gaps() {
+        // With container=800, img=360 at 25% -> free=440 -> img_left=110 -> left gap=96 (<140), right=316 (>=140)
+        let regions = square_wrap_regions_min(800.0, 360.0, 25, 14.0, 140.0);
+        assert_eq!(regions.len(), 1);
+        assert_eq!(regions[0].x_start, 484.0);
+        assert_eq!(regions[0].max_width, 316.0);
+
+        let line = rich_line("one two three four five six seven");
+        let full = [LineRegion {
+            x_start: 0.0,
+            max_width: 300.0,
+        }];
+        let wrap = [LineRegion {
+            x_start: 180.0,
+            max_width: 120.0,
+        }];
+        let mut measure = |_run: &crate::core::markdown::rich::StyledRun, text: &str, _sz: f32| {
+            text.chars().count() as f32 * 10.0
+        };
+        let visual = wrap_line_with_schedule(&line, 2, &wrap, &full, 10.0, &mut measure);
+        assert_eq!(visual[0].x_start, 180.0);
+        assert_eq!(visual[1].x_start, 180.0);
+        assert!(visual.len() >= 3);
+        assert_eq!(visual[2].x_start, 0.0);
+        assert!(visual[2].width > 120.0);
+    }
+}

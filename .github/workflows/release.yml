@@ -358,6 +358,7 @@ jobs:
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --draft=false --latest --title "FOLIO ${TAG}"
           else
             gh release create "${TAG}" \
               --title "FOLIO ${TAG}" \

@@ -2,6 +2,7 @@ use gpui::{App, InteractiveElement, IntoElement, ParentElement, StatefulInteract
 
 use crate::app::sync::SyncStatus;
 use crate::app::theme::Theme;
+use crate::core::markdown::split_folio_meta;
 use crate::core::note::Note;
 
 fn sync_badge_style(status: &SyncStatus, theme: &Theme) -> (String, gpui::Hsla) {
@@ -25,6 +26,8 @@ pub fn render_status_bar(
     let (path_text, ln, col, words, chars, line_ending) = if let Some(note) = note {
         let buf = note.buffer();
         let (ln, col) = buf.cursor_line_col();
+        let full = buf.text();
+        let (body, _) = split_folio_meta(&full);
         let path_display = note
             .path
             .as_ref()
@@ -34,8 +37,8 @@ pub fn render_status_bar(
             path_display,
             ln,
             col,
-            buf.word_count(),
-            buf.char_count(),
+            body.split_whitespace().count(),
+            body.chars().count(),
             buf.line_ending().label(),
         )
     } else {

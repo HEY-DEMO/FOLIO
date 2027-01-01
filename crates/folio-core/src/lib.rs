@@ -1,5 +1,14 @@
+pub mod analytics;
 pub mod core;
+pub mod export;
+pub mod history;
+pub mod index;
 pub mod journal;
+pub mod links;
+pub mod metadata;
+pub mod reminders;
+pub mod security;
 pub mod sidebar;
 pub mod storage;
 pub mod sync;
+pub mod trash;

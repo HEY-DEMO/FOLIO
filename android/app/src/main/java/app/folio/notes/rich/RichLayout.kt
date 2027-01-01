@@ -1,0 +1,81 @@
+package app.folio.notes.rich
+
+/** Horizontal span available for text on one visual line beside a Memory image. */
+data class WrapRegion(
+    val xStart: Float,
+    val maxWidth: Float,
+)
+
+/**
+ * Computes the free horizontal regions beside a Memory image in Square wrap mode.
+ * Mirrors `core::markdown::layout::square_wrap_regions`.
+ */
+fun squareWrapRegions(
+    containerWidth: Float,
+    imageWidth: Float,
+    xPercent: Int,
+    gutter: Float,
+): List<WrapRegion> {
+    val container = containerWidth.coerceAtLeast(0f)
+    if (container <= 0f) return emptyList()
+    if (imageWidth <= 0f) return listOf(WrapRegion(0f, container))
+    val w = imageWidth.coerceAtMost(container)
+    val pct = xPercent.coerceIn(0, 100) / 100f
+    val free = (container - w).coerceAtLeast(0f)
+    val imgLeft = free * pct
+    val imgRight = imgLeft + w
+    val regions = mutableListOf<WrapRegion>()
+    val leftWidth = (imgLeft - gutter).coerceAtLeast(0f)
+    if (leftWidth >= 1f) regions.add(WrapRegion(0f, leftWidth))
+    val rightStart = imgRight + gutter
+    val rightWidth = (container - rightStart).coerceAtLeast(0f)
+    if (rightWidth >= 1f) regions.add(WrapRegion(rightStart, rightWidth))
+    return regions
+}
+
+/** Display width used for a square-wrapped Memory image. */
+fun squareImageDisplayWidth(containerWidth: Float, requestedWidth: Float?): Float {
+    val container = containerWidth.coerceAtLeast(0f)
+    val base = requestedWidth ?: 360f
+    return base.coerceAtMost(container * 0.6f).coerceAtLeast(120f)
+}
+
+/** Minimal block description needed to plan row grouping. */
+data class BlockSpan(
+    val isImage: Boolean,
+    val startUtf16: Int,
+    val endUtf16: Int,
+    val wrapSquare: Boolean = false,
+)
+
+sealed interface BlockGroup {
+    data class Single(val index: Int) : BlockGroup
+    data class SquareWrap(val imageIndex: Int, val textIndex: Int) : BlockGroup
+}
+
+/**
+ * Pairs a Square-wrapped image block with the text block that immediately follows it.
+ */
+fun groupBlocksForWrap(blocks: List<BlockSpan>): List<BlockGroup> {
+    val groups = mutableListOf<BlockGroup>()
+    var i = 0
+    while (i < blocks.size) {
+        val block = blocks[i]
+        val next = blocks.getOrNull(i + 1)
+        if (block.isImage && block.wrapSquare && next != null && !next.isImage) {
+            groups.add(BlockGroup.SquareWrap(imageIndex = i, textIndex = i + 1))
+            i += 2
+        } else {
+            groups.add(BlockGroup.Single(index = i))
+            i += 1
+        }
+    }
+    return groups
+}
+
+/** Converts a horizontal touch drag delta in pixels into a clamped 0..100 `xPercent`. */
+fun dragXPercent(currentPercent: Int, deltaPx: Float, freeWidthPx: Float): Int {
+    if (freeWidthPx <= 0.5f) return currentPercent.coerceIn(0, 100)
+    val next = currentPercent.coerceIn(0, 100) + (deltaPx / freeWidthPx) * 100f
+    return kotlin.math.round(next).toInt().coerceIn(0, 100)
+}

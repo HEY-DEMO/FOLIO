@@ -129,10 +129,82 @@ pub fn is_path_in_sync_folder(sync_folder: &Path, note_path: &Path) -> bool {
     target.starts_with(base)
 }
 
+pub trait SyncBackend: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn link(
+        &self,
+        sync_folder: &Path,
+        remote_url: &str,
+        token: Option<&str>,
+        author_name: &str,
+        author_email: &str,
+    ) -> Result<PullOutcome, StorageError>;
+    fn pull(
+        &self,
+        sync_folder: &Path,
+        token: Option<&str>,
+        author_name: &str,
+        author_email: &str,
+    ) -> Result<PullOutcome, StorageError>;
+    fn push(
+        &self,
+        sync_folder: &Path,
+        token: Option<&str>,
+        author_name: &str,
+        author_email: &str,
+    ) -> Result<PushOutcome, StorageError>;
+    fn has_pending(&self, sync_folder: &Path) -> Result<bool, StorageError>;
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GitHubGitSyncBackend;
+
+impl SyncBackend for GitHubGitSyncBackend {
+    fn name(&self) -> &'static str {
+        "github-git2"
+    }
+
+    fn link(
+        &self,
+        sync_folder: &Path,
+        remote_url: &str,
+        token: Option<&str>,
+        author_name: &str,
+        author_email: &str,
+    ) -> Result<PullOutcome, StorageError> {
+        link_sync_folder(sync_folder, remote_url, token, author_name, author_email)
+    }
+
+    fn pull(
+        &self,
+        sync_folder: &Path,
+        token: Option<&str>,
+        author_name: &str,
+        author_email: &str,
+    ) -> Result<PullOutcome, StorageError> {
+        pull_and_merge(sync_folder, token, author_name, author_email)
+    }
+
+    fn push(
+        &self,
+        sync_folder: &Path,
+        token: Option<&str>,
+        author_name: &str,
+        author_email: &str,
+    ) -> Result<PushOutcome, StorageError> {
+        commit_and_push(sync_folder, token, author_name, author_email)
+    }
+
+    fn has_pending(&self, sync_folder: &Path) -> Result<bool, StorageError> {
+        has_pending_sync(sync_folder)
+    }
+}
+
 #[derive(Clone)]
 pub struct SyncCoordinator {
     github: Arc<dyn GitHubClient>,
     tokens: Arc<dyn TokenStore>,
+    backend: Arc<dyn SyncBackend>,
 }
 
 impl SyncCoordinator {
@@ -154,10 +226,14 @@ impl SyncCoordinator {
 
     pub fn launch_pull(&self, config: &SyncConfig) -> Result<SyncCycleReport, StorageError> {
         let (sync_folder, token, author_name, author_email) = self.sync_context(config)?;
-        match pull_and_merge(sync_folder, Some(&token), &author_name, &author_email) {
+        match self
+            .backend
+            .pull(sync_folder, Some(&token), &author_name, &author_email)
+        {
             Ok(pull) => {
-                let push =
-                    commit_and_push(sync_folder, Some(&token), &author_name, &author_email)?;
+                let push = self
+                    .backend
+                    .push(sync_folder, Some(&token), &author_name, &author_email)?;
                 Ok(Self::report_from_outcomes(pull, push))
             }
             Err(StorageError::Offline(_)) => Ok(SyncCycleReport {
@@ -172,7 +248,23 @@ impl SyncCoordinator {
     }
 
     pub fn new(github: Arc<dyn GitHubClient>, tokens: Arc<dyn TokenStore>) -> Self {
-        Self { github, tokens }
+        Self::with_backend(github, tokens, Arc::new(GitHubGitSyncBackend))
+    }
+
+    pub fn with_backend(
+        github: Arc<dyn GitHubClient>,
+        tokens: Arc<dyn TokenStore>,
+        backend: Arc<dyn SyncBackend>,
+    ) -> Self {
+        Self {
+            github,
+            tokens,
+            backend,
+        }
+    }
+
+    pub fn backend_name(&self) -> &'static str {
+        self.backend.name()
     }
 
     fn finish_connection(
@@ -189,7 +281,7 @@ impl SyncCoordinator {
             .email
             .unwrap_or_else(|| format!("{}@users.noreply.github.com", user.login));
 
-        let pull_outcome = link_sync_folder(
+        let pull_outcome = self.backend.link(
             sync_folder,
             &repo_info.clone_url,
             Some(token),
@@ -286,21 +378,30 @@ impl SyncCoordinator {
             return Ok(None);
         }
         let (sync_folder, token, author_name, author_email) = self.sync_context(config)?;
-        let mut push =
-            commit_and_push(sync_folder, Some(&token), &author_name, &author_email)?;
+        let mut push = self
+            .backend
+            .push(sync_folder, Some(&token), &author_name, &author_email)?;
         let mut pull = PullOutcome::default();
         if matches!(push, PushOutcome::RemoteAhead) {
-            pull = pull_and_merge(sync_folder, Some(&token), &author_name, &author_email)?;
-            push = commit_and_push(sync_folder, Some(&token), &author_name, &author_email)?;
+            pull = self
+                .backend
+                .pull(sync_folder, Some(&token), &author_name, &author_email)?;
+            push = self
+                .backend
+                .push(sync_folder, Some(&token), &author_name, &author_email)?;
         }
         Ok(Some(Self::report_from_outcomes(pull, push)))
     }
 
     pub fn sync_now(&self, config: &SyncConfig) -> Result<SyncCycleReport, StorageError> {
         let (sync_folder, token, author_name, author_email) = self.sync_context(config)?;
-        let mut push =
-            commit_and_push(sync_folder, Some(&token), &author_name, &author_email)?;
-        let pull = match pull_and_merge(sync_folder, Some(&token), &author_name, &author_email) {
+        let mut push = self
+            .backend
+            .push(sync_folder, Some(&token), &author_name, &author_email)?;
+        let pull = match self
+            .backend
+            .pull(sync_folder, Some(&token), &author_name, &author_email)
+        {
             Ok(pull) => pull,
             Err(StorageError::Offline(_)) => {
                 return Ok(SyncCycleReport {
@@ -312,7 +413,9 @@ impl SyncCoordinator {
             Err(err) => return Err(err),
         };
         if matches!(push, PushOutcome::RemoteAhead) || pull.remote_changed {
-            push = commit_and_push(sync_folder, Some(&token), &author_name, &author_email)?;
+            push = self
+                .backend
+                .push(sync_folder, Some(&token), &author_name, &author_email)?;
         }
         Ok(Self::report_from_outcomes(pull, push))
     }
@@ -337,7 +440,7 @@ impl SyncCoordinator {
         let Some(sync_folder) = config.sync_folder.as_deref() else {
             return Ok(true);
         };
-        if !has_pending_sync(sync_folder)? {
+        if !self.backend.has_pending(sync_folder)? {
             return Ok(true);
         }
         let report = self.sync_now(config)?;
@@ -577,5 +680,82 @@ mod tests {
         let online_report = coordinator.periodic_sync_step(&cfg).unwrap().unwrap();
         assert_eq!(online_report.status, SyncStatus::Synced);
         assert!(coordinator.flush_pending_before_close(&cfg).unwrap());
+    }
+
+    #[test]
+    fn sync_coordinator_delegates_to_custom_sync_backend() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct CustomBackend {
+            pushes: AtomicUsize,
+            pulls: AtomicUsize,
+        }
+        impl SyncBackend for CustomBackend {
+            fn name(&self) -> &'static str {
+                "webdav-mock"
+            }
+            fn link(
+                &self,
+                _sync_folder: &Path,
+                _remote_url: &str,
+                _token: Option<&str>,
+                _author_name: &str,
+                _author_email: &str,
+            ) -> Result<PullOutcome, StorageError> {
+                Ok(PullOutcome::default())
+            }
+            fn pull(
+                &self,
+                _sync_folder: &Path,
+                _token: Option<&str>,
+                _author_name: &str,
+                _author_email: &str,
+            ) -> Result<PullOutcome, StorageError> {
+                self.pulls.fetch_add(1, Ordering::SeqCst);
+                Ok(PullOutcome::default())
+            }
+            fn push(
+                &self,
+                _sync_folder: &Path,
+                _token: Option<&str>,
+                _author_name: &str,
+                _author_email: &str,
+            ) -> Result<PushOutcome, StorageError> {
+                self.pushes.fetch_add(1, Ordering::SeqCst);
+                Ok(PushOutcome::Pushed {
+                    commit_created: true,
+                })
+            }
+            fn has_pending(&self, _sync_folder: &Path) -> Result<bool, StorageError> {
+                Ok(false)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Arc::new(InMemoryTokenStore::default());
+        tokens.set_token("tok").unwrap();
+        let github = Arc::new(FakeGitHubClient {
+            remote_url: "https://example.com".to_owned(),
+            user_login: "alice".to_owned(),
+            repo_created: false,
+        });
+        let backend = Arc::new(CustomBackend {
+            pushes: AtomicUsize::new(0),
+            pulls: AtomicUsize::new(0),
+        });
+        let coord = SyncCoordinator::with_backend(github, tokens, backend.clone());
+        assert_eq!(coord.backend_name(), "webdav-mock");
+
+        let cfg = SyncConfig {
+            sync_folder: Some(dir.path().to_path_buf()),
+            repo_name: "vault".to_owned(),
+            github_username: Some("alice".to_owned()),
+            auth_mode: Some(AuthMode::PersonalAccessToken),
+            ..SyncConfig::default()
+        };
+        let report = coord.sync_now(&cfg).unwrap();
+        assert_eq!(report.status, SyncStatus::Synced);
+        assert_eq!(backend.pushes.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.pulls.load(Ordering::SeqCst), 1);
     }
 }

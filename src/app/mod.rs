@@ -1,5 +1,15 @@
+pub use folio_core::analytics;
+pub use folio_core::core;
+pub use folio_core::export;
+pub use folio_core::history;
+pub use folio_core::index;
 pub use folio_core::journal;
+pub use folio_core::links;
+pub use folio_core::metadata;
+pub use folio_core::reminders;
+pub use folio_core::security;
 pub use folio_core::sidebar;
+pub use folio_core::trash;
 
 pub mod actions;
 pub mod config;

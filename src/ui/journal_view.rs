@@ -43,6 +43,7 @@ pub struct JournalViewActions {
     pub on_select_date: DateCallback,
     pub on_jump_today: JournalActionCallback,
     pub on_create_journal: JournalActionCallback,
+    pub on_add_memory: JournalActionCallback,
     pub on_select_mood: MoodCallback,
     pub on_toggle_favorite_default: JournalActionCallback,
     pub on_toggle_favorite_picker: JournalActionCallback,
@@ -85,8 +86,9 @@ pub fn render_journal_view(
         .flex()
         .items_center()
         .justify_center()
-        .gap(px(14.0))
+        .gap(px(6.0))
         .w_full()
+        .min_w_0()
         .py(px(12.0))
         .child(
             div()
@@ -138,7 +140,9 @@ pub fn render_journal_view(
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .w(px(64.0))
+                .flex_1()
+                .min_w(px(36.0))
+                .max_w(px(64.0))
                 .py(px(6.0))
                 .rounded(px(7.0))
                 .bg(bg)
@@ -343,6 +347,24 @@ pub fn render_journal_view(
             el.child(menu)
         });
 
+    let add_memory_btn = div()
+        .id("journal-add-memory-btn")
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .px(px(9.0))
+        .py(px(5.5))
+        .rounded(px(8.0))
+        .bg(theme.bg_chrome)
+        .border_1()
+        .border_color(theme.border_hairline)
+        .text_size(px(12.0))
+        .text_color(theme.text_primary)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover))
+        .on_click(move |_, w, cx| (actions.on_add_memory)(w, cx))
+        .child("🖼 Add Memory");
+
     let header_row = div()
         .flex()
         .flex_wrap()
@@ -382,9 +404,11 @@ pub fn render_journal_view(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(mood_strip)
+                .child(add_memory_btn)
                 .child(fav_button),
         );
 
