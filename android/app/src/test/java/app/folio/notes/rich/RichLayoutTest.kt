@@ -62,6 +62,22 @@ class RichLayoutTest {
             listOf(BlockGroup.Single(index = 0), BlockGroup.Single(index = 1)),
             groupBlocksForWrap(imageAfterImage),
         )
+
+        // A square image followed by a table/code block breaks instead of squishing it beside the image.
+        val tableAfterImage = listOf(
+            BlockSpan(isImage = true, startUtf16 = 0, endUtf16 = 10, wrapSquare = true),
+            BlockSpan(isImage = false, startUtf16 = 12, endUtf16 = 40, hasTableOrCode = true),
+        )
+        assertEquals(
+            listOf(BlockGroup.Single(index = 0), BlockGroup.Single(index = 1)),
+            groupBlocksForWrap(tableAfterImage),
+        )
+    }
+
+    @Test
+    fun canSideBySideSquareWrapRequiresMinimumReadableTextColumn() {
+        assertTrue(canSideBySideSquareWrap(innerWidthDp = 400f, imageWidthDp = 200f))
+        assertTrue(!canSideBySideSquareWrap(innerWidthDp = 320f, imageWidthDp = 240f))
     }
 
     @Test

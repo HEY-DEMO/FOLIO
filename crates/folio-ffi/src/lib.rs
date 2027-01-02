@@ -1279,6 +1279,45 @@ pub struct FolioEngine {
 static INIT_ANDROID_CERTS: std::sync::Once = std::sync::Once::new();
 
 #[cfg(any(target_os = "android", test))]
+fn der_to_pem_block(der: &[u8]) -> Option<String> {
+    if der.len() < 4 || der.first() != Some(&0x30) {
+        return None;
+    }
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);
+    let mut out = String::with_capacity(b64.len() + 64);
+    out.push_str("-----BEGIN CERTIFICATE-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        if let Ok(line) = std::str::from_utf8(chunk) {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str("-----END CERTIFICATE-----");
+    Some(out)
+}
+
+#[cfg(any(target_os = "android", test))]
+fn write_mozilla_roots_pem(out_file: &Path) -> Result<usize, String> {
+    let mut pem = String::new();
+    let mut count = 0usize;
+    for cert in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        if let Some(block) = der_to_pem_block(cert.as_ref()) {
+            pem.push_str(&block);
+            pem.push('\n');
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return Err("no Mozilla root certificates available".to_owned());
+    }
+    if let Some(parent) = out_file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(out_file, pem.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+#[cfg(any(target_os = "android", test))]
 fn extract_pem_certificates(raw: &str) -> Vec<String> {
     const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
     const END: &str = "-----END CERTIFICATE-----";
@@ -1309,13 +1348,24 @@ fn build_ca_bundle_from_dirs(dirs: &[&Path], out_file: &Path) -> Option<PathBuf>
             if !path.is_file() {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
+            let Ok(bytes) = std::fs::read(&path) else {
                 continue;
             };
-            for block in extract_pem_certificates(&text) {
-                if seen.insert(block.clone()) {
+            let lossy = String::from_utf8_lossy(&bytes);
+            let blocks = extract_pem_certificates(&lossy);
+            if blocks.is_empty() {
+                if let Some(block) = der_to_pem_block(&bytes)
+                    && seen.insert(block.clone())
+                {
                     pem.push_str(&block);
                     pem.push('\n');
+                }
+            } else {
+                for block in blocks {
+                    if seen.insert(block.clone()) {
+                        pem.push_str(&block);
+                        pem.push('\n');
+                    }
                 }
             }
         }
@@ -1344,23 +1394,50 @@ fn resolve_android_ssl_cert_file(app_data_dir: &Path, system_dirs: &[&Path]) -> 
 
 #[cfg(target_os = "android")]
 fn configure_android_ssl_certs(app_data_dir: &Path) {
+    let mozilla_pem = app_data_dir.join("mozilla-roots.pem");
+    let mozilla_status = match write_mozilla_roots_pem(&mozilla_pem) {
+        Ok(count) => match unsafe { git2::opts::set_ssl_cert_file(&mozilla_pem) } {
+            Ok(()) => format!("mozilla_roots={count}(ok)"),
+            Err(err) => format!("mozilla_roots={count}(load_err: {err})"),
+        },
+        Err(err) => format!("mozilla_roots=err({err})"),
+    };
+
     let system_dirs = [
         Path::new("/apex/com.android.conscrypt/cacerts"),
         Path::new("/system/etc/security/cacerts"),
     ];
-    if let Some(cert_file) = resolve_android_ssl_cert_file(app_data_dir, &system_dirs)
-        && unsafe { git2::opts::set_ssl_cert_file(&cert_file) }.is_ok()
-    {
-        return;
-    }
-    for dir in system_dirs {
-        let has_files = std::fs::read_dir(dir)
-            .ok()
-            .is_some_and(|mut it| it.next().is_some());
-        if has_files && unsafe { git2::opts::set_ssl_cert_dir(dir) }.is_ok() {
-            break;
+    let mut device_status = None;
+    if let Some(cert_file) = resolve_android_ssl_cert_file(app_data_dir, &system_dirs) {
+        let dev_count = std::fs::read_to_string(&cert_file)
+            .map(|s| s.matches("-----BEGIN CERTIFICATE-----").count())
+            .unwrap_or(0);
+        match unsafe { git2::opts::set_ssl_cert_file(&cert_file) } {
+            Ok(()) => {
+                device_status = Some(format!("device_cas={dev_count}(ok)"));
+            }
+            Err(err) => {
+                device_status = Some(format!("device_cas={dev_count}(load_err: {err})"));
+            }
         }
     }
+    if !matches!(device_status.as_deref(), Some(s) if s.ends_with("(ok)")) {
+        for dir in system_dirs {
+            let has_files = std::fs::read_dir(dir)
+                .ok()
+                .is_some_and(|mut it| it.next().is_some());
+            if has_files && unsafe { git2::opts::set_ssl_cert_dir(dir) }.is_ok() {
+                device_status = Some(format!("device_cas=dir({})", dir.display()));
+                break;
+            }
+        }
+    }
+
+    let summary = format!(
+        "{mozilla_status}, {}",
+        device_status.unwrap_or_else(|| "device_cas=none".to_owned())
+    );
+    folio_core::storage::git_sync::set_ssl_diagnostics(summary);
 }
 
 impl FolioEngine {
@@ -3991,5 +4068,35 @@ mod tests {
         std::fs::write(data_dir.join("ca-certificates.pem"), custom).unwrap();
         let preferred = resolve_android_ssl_cert_file(&data_dir, &[&apex_dir, &sys_dir]).unwrap();
         assert_eq!(std::fs::read_to_string(preferred).unwrap(), custom);
+    }
+
+    #[test]
+    fn android_mozilla_roots_and_lossy_der_ca_extraction_work() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mozilla_pem = tmp.path().join("mozilla-roots.pem");
+        let count = write_mozilla_roots_pem(&mozilla_pem).unwrap();
+        assert!(count > 100, "expected Mozilla root CAs, got {count}");
+        let moz_contents = std::fs::read_to_string(&mozilla_pem).unwrap();
+        assert_eq!(
+            moz_contents.matches("-----BEGIN CERTIFICATE-----").count(),
+            count
+        );
+
+        let ca_dir = tmp.path().join("cacerts");
+        std::fs::create_dir_all(&ca_dir).unwrap();
+        let pem_a = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+        // File with non-UTF-8 bytes in OpenSSL header comment should still be parsed
+        let mut non_utf8 = b"Certificate:\n    Subject: CN=Caf\xff\xfe\n".to_vec();
+        non_utf8.extend_from_slice(pem_a.as_bytes());
+        std::fs::write(ca_dir.join("11111111.0"), non_utf8).unwrap();
+        // Raw DER certificate file (ASN.1 SEQUENCE starting with 0x30) should convert to PEM
+        let der_bytes = [0x30u8, 0x82, 0x01, 0x0a, 0x02, 0x01, 0x01];
+        std::fs::write(ca_dir.join("22222222.0"), der_bytes).unwrap();
+
+        let out_file = tmp.path().join("device-cas.pem");
+        let built = build_ca_bundle_from_dirs(&[&ca_dir], &out_file).unwrap();
+        let device_pem = std::fs::read_to_string(&built).unwrap();
+        assert_eq!(device_pem.matches("-----BEGIN CERTIFICATE-----").count(), 2);
+        assert!(device_pem.contains("AAAA"));
     }
 }

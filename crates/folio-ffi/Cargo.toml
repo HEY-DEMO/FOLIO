@@ -14,10 +14,12 @@ name = "uniffi-bindgen"
 path = "src/bin/uniffi_bindgen.rs"
 
 [dependencies]
+base64 = "0.23"
 chrono = "0.4"
 folio-core = { path = "../folio-core" }
 thiserror = "2.0"
 uniffi = { version = "0.33", features = ["cli"] }
+webpki-root-certs = "1.0.12"
 
 [dev-dependencies]
 git2 = { version = "0.20", default-features = false }

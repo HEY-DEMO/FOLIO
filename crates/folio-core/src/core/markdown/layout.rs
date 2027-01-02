@@ -481,9 +481,23 @@ pub fn wrap_line_with_schedule(
     }
 
     // Keep trailing spaces (and space-only lines) on the current visual line so the
-    // cursor visibly advances across every typed space without wrapping early.
+    // cursor visibly advances across every typed space without wrapping early, while
+    // bounding them to `region_end` during Square wrap so they never bleed behind an image.
     if !pending_space.is_empty() {
-        layouter.append_atoms(&pending_space);
+        let in_square_wrap =
+            layouter.visual_lines.len() < layouter.wrap_lines_count && !layouter.wrap_regions.is_empty();
+        if in_square_wrap {
+            for atom in &pending_space {
+                let w = layouter.measure_atoms(std::slice::from_ref(atom));
+                if layouter.cur_x + w <= layouter.region_end() + 0.01 {
+                    layouter.append_atoms(std::slice::from_ref(atom));
+                } else {
+                    break;
+                }
+            }
+        } else {
+            layouter.append_atoms(&pending_space);
+        }
     }
 
     layouter.flush_current_line();
@@ -759,5 +773,40 @@ mod tests {
         assert_eq!(vis_spaces.len(), 1);
         assert_eq!(line_text(&spaces_only, &vis_spaces[0]), "   ");
         assert_eq!(vis_spaces[0].width, 30.0);
+    }
+
+    #[test]
+    fn square_wrap_keeps_all_pieces_and_trailing_spaces_outside_image_bounds() {
+        let container_w = 640.0;
+        let card_w = 242.0; // e.g., 240px image + 2px border
+        let gutter = 14.0;
+        let line = rich_line("alpha beta gamma               ");
+        let mut measure = |_run: &crate::core::markdown::rich::StyledRun, text: &str, _sz: f32| {
+            text.chars().count() as f32 * 10.0
+        };
+        let full = [LineRegion {
+            x_start: 0.0,
+            max_width: container_w,
+        }];
+
+        for pct in [0u8, 25, 50, 75, 100] {
+            let regions = square_wrap_regions_min(container_w, card_w, pct, gutter, 140.0);
+            let free = (container_w - card_w).max(0.0);
+            let img_left = free * f32::from(pct) / 100.0;
+            let img_right = img_left + card_w;
+            let visual = wrap_line_with_schedule(&line, 3, &regions, &full, 10.0, &mut measure);
+            for (vl_idx, vl) in visual.iter().enumerate() {
+                if vl_idx < 3 && !regions.is_empty() {
+                    for p in &vl.pieces {
+                        let p_left = p.x;
+                        let p_right = p.x + p.width;
+                        assert!(
+                            p_right <= img_left + 0.01 || p_left >= img_right - 0.01,
+                            "pct={pct} vl={vl_idx}: piece ({p_left}..{p_right}) overlaps image ({img_left}..{img_right})"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
