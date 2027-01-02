@@ -33,7 +33,7 @@ A sibling Markdown file (`<name>.conflict-<timestamp>.md`) written inside a `Syn
 _Avoid_: MergeFile, DuplicateNote
 
 **Sidebar**:
-A collapsible left navigation panel (or slide-over drawer on mobile) inside a `Window` that lists `SyncFolder` folders and `Note`s, favorites, search results, and settings.
+A collapsible left navigation panel (or slide-over drawer on mobile) inside a `Window` that lists `SyncFolder` folders and `Note`s, favorites, `MemoryGallery`, `MoodInsights`, `Trash`, and search results.
 _Avoid_: Drawer, FileExplorer, TreePanel
 
 **Journal**:
@@ -49,11 +49,11 @@ A named group of starred `Note`s or `Journal`s in the `Sidebar`, starting with `
 _Avoid_: Collection, BookmarkGroup
 
 **Memory**:
-An image file stored under `assets/` and anchored inside a `Note` or daily `Journal` as a visual moment of the day, positionable across the full page width with surrounding text wrapping around or breaking across it.
+An image file stored under `assets/` and anchored inside a `Note` or daily `Journal` as a visual moment of the day, positionable across the full page width and resizable horizontally, vertically, or diagonally with surrounding text wrapping around or breaking across it.
 _Avoid_: Attachment, Sticker, MediaObject
 
 **FormatToolbar**:
-The single formatting control bar paired with an editor `Pane` for choosing inline font family, font size, font style (`Bold`/`Italic`/`Underline`), text color, background highlight, `Memory` insertion, formatting reset, and Markdown source toggle; docks above the editor on desktop and floats near the keyboard on mobile.
+The single formatting control bar paired with an editor `Pane` for choosing inline font family, font size, font style (`Bold`/`Italic`/`Underline`), text color and background highlight (via preset swatches or a continuous color range circle), `Memory` insertion, formatting reset, and Markdown source toggle; opens anchored dropdowns directly beneath each control without colliding with adjacent `Pane`s on desktop and floats near the keyboard on mobile.
 _Avoid_: Ribbon, RichBar, StyleMenu
 
 **ActiveTypingStyle**:
@@ -65,7 +65,7 @@ The middle list `Pane` (between `Sidebar` and the editor) owning feed filtering 
 _Avoid_: MiddleBar, FeedList, IndexPanel
 
 **PropertiesDrawer**:
-The contextual per-item inspector panel for the active `Note` or `Journal` displaying metadata and actions (`Tag`s, `ColorLabel`, pin, `Archive`, `Reminder`, `FavoriteCategory` membership, `Backlink`s, `NoteHistory`, `LockedNote` encryption, export, and `Trash`).
+The contextual per-item inspector panel for the active `Note` or `Journal` displaying metadata and actions (`Tag`s, `ColorLabel`, pin, `Archive`, `Reminder`, `FavoriteCategory` membership, `Backlink`s, `NoteHistory`, export, and `Trash`).
 _Avoid_: InfoSheet, MetaModal
 
 **Tag**:
@@ -85,19 +85,15 @@ A recoverable soft-delete holding area where removed `Note`s and folders remain 
 _Avoid_: RecycleBin, DeletedFolder
 
 **NoteHistory**:
-Per-note timestamped revision snapshots enabling side-by-side comparison and restoration of earlier versions of a `Note` or `Journal`.
+Per-note timestamped revision snapshots retained on a rolling 30-day window from each revision's creation time, enabling side-by-side comparison and restoration of earlier versions of a `Note` or `Journal`.
 _Avoid_: VersionLog, Backups
-
-**LockedNote**:
-A `Note` or `Journal` whose body content is encrypted client-side with the user's Vault key before storage on disk or remote sync.
-_Avoid_: SecretNote, PrivateFile
 
 **AppLock**:
 Application-level access protection requiring a PIN, passphrase, or device biometrics upon launch or idle timeout, paired with optional screen-capture privacy.
 _Avoid_: LoginGate, ScreenPin
 
 **Reminder**:
-A scheduled one-time or recurring notification attached to a `Note` or daily `Journal` habit.
+A scheduled one-time or recurring notification attached to a `Note` or daily `Journal` habit via a visual date and time selector.
 _Avoid_: Alarm, NotificationJob
 
 **Backlink**:
@@ -109,7 +105,7 @@ A monthly/calendar grid visualizing daily writing and `Mood` activity across `Jo
 _Avoid_: ContributionGraph, CalendarWidget
 
 **MemoryGallery**:
-A visual browser indexing all `Memory` images across the `SyncFolder`, filterable by date and linked back to their parent `Note` or `Journal`.
+A visual browser indexing active `Memory` images across the `SyncFolder`, filterable by date and supporting image preview, sharing, saving to disk, and opening the parent `Note` or `Journal`; excludes images belonging only to discarded or trashed notes.
 _Avoid_: MediaLibrary, PhotoRoll
 
 **MoodInsights**:

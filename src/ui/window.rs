@@ -6,8 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-    PathPromptOptions, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, FocusHandle, Focusable, Image,
+    ImageFormat, IntoElement, ParentElement, PathPromptOptions, Styled, Subscription, Window, div,
+    prelude::*, px, rgb,
 };
 
 use crate::app::actions::*;
@@ -15,7 +16,8 @@ use crate::app::analytics::compute_mood_insights;
 use crate::app::config::Config;
 use crate::app::export::{ExportFormat, export_note_html, export_note_markdown, export_notes_zip};
 use crate::app::history::{
-    diff_revisions, list_revisions, read_revision, record_revision, restore_revision,
+    HISTORY_RETENTION_DAYS, diff_revisions, list_revisions, purge_all_expired_history,
+    read_revision, record_revision, restore_revision,
 };
 use crate::app::index::{NoteListFilter, NoteListScope, NoteSortOrder, WorkspaceIndex};
 use crate::app::journal::{
@@ -29,8 +31,7 @@ use crate::app::metadata::{
 };
 use crate::app::reminders::{ReminderItem, collect_reminders, snooze_reminder_timestamp};
 use crate::app::security::{
-    clear_app_pin, is_note_locked, lock_note_markdown, set_app_pin, unlock_note_markdown,
-    verify_app_pin,
+    clear_app_pin, is_note_locked, set_app_pin, unlock_note_markdown, verify_app_pin,
 };
 use crate::app::sidebar::{
     SidebarScan, create_favorite_category, create_folder_in_sync, create_regular_note_in_folder,
@@ -51,7 +52,10 @@ use crate::app::trash::{
 };
 use crate::app::workspace::{TabId, WorkspaceState};
 use crate::core::note::{Note, NoteId};
-use crate::storage::assets::{is_supported_image_path, scan_memory_gallery};
+use crate::storage::assets::{
+    MemoryGalleryItem, delete_unreferenced_assets_for_markdowns, is_supported_image_path,
+    scan_memory_gallery,
+};
 use crate::storage::config_store::{DEFAULT_SYNC_REPO_NAME, SyncConfig};
 use crate::storage::error::StorageError;
 use crate::storage::file_io::{ensure_markdown_extension, read_note, write_note};
@@ -65,12 +69,11 @@ use super::command_palette::{
 use super::editor_view::{AssetSavedCallback, EditorView, WikiLinkCallback};
 use super::icons::{FolioIcon, lucide_icon};
 use super::format_toolbar::{
-    FormatToolbarActions, FormatToolbarProps, FormatToolbarState, ToolbarTextField,
-    render_format_toolbar,
+    FormatToolbarActions, FormatToolbarProps, FormatToolbarState, render_format_toolbar,
 };
 use super::insights_gallery::{
-    MemoryGalleryActions, MemoryGalleryModalState, MoodInsightsActions, MoodInsightsModalState,
-    render_memory_gallery_modal, render_mood_insights_modal,
+    GalleryContextAction, MemoryGalleryActions, MemoryGalleryModalState, MoodInsightsActions,
+    MoodInsightsModalState, render_memory_gallery_modal, render_mood_insights_modal,
 };
 use super::journal_view::{
     JournalUiState, JournalViewActions, render_journal_view, shift_week,
@@ -82,8 +85,8 @@ use super::properties_drawer::{
 };
 use super::security_modals::{
     AppLockOverlayActions, AppLockPromptState, AppLockSettingsActions,
-    LockedNoteUnlockActions, LockedNoteUnlockState, NoteLockField, NoteLockModalActions,
-    NoteLockModalState, render_app_lock_overlay, render_locked_note_card, render_note_lock_modal,
+    LockedNoteUnlockActions, LockedNoteUnlockState, render_app_lock_overlay,
+    render_locked_note_card,
 };
 use super::settings_modal::{
     SettingsCategory, SettingsModalActions, SettingsModalState, render_settings_modal,
@@ -188,6 +191,7 @@ pub struct NotepadWindow {
     trash_items: Vec<TrashItem>,
     reminders: Vec<ReminderItem>,
     dismissed_reminder_ids: HashSet<String>,
+    notified_reminder_ids: HashSet<String>,
     properties: PropertiesDrawerState,
     mood_insights_modal: Option<MoodInsightsModalState>,
     memory_gallery_modal: Option<MemoryGalleryModalState>,
@@ -202,7 +206,6 @@ pub struct NotepadWindow {
     close_sync_bypassed: bool,
     allow_close: bool,
     app_lock_prompt: Option<AppLockPromptState>,
-    note_lock_modal: Option<NoteLockModalState>,
     locked_note_unlock: LockedNoteUnlockState,
     temp_unlocked_notes: HashMap<PathBuf, String>,
     last_activity: Instant,
@@ -287,6 +290,7 @@ impl NotepadWindow {
             trash_items,
             reminders,
             dismissed_reminder_ids: HashSet::new(),
+            notified_reminder_ids: HashSet::new(),
             properties,
             mood_insights_modal: None,
             memory_gallery_modal: None,
@@ -295,19 +299,12 @@ impl NotepadWindow {
             sync_coordinator,
             sync_status,
             settings_modal: None,
-            format_toolbar: FormatToolbarState {
-                active_menu: None,
-                cached_fonts: Vec::new(),
-                font_search: cx.new(|cx| ToolbarTextField::new("Search fonts...", cx)),
-                custom_text_hex: cx.new(|cx| ToolbarTextField::new("#RRGGBB", cx)),
-                custom_highlight_hex: cx.new(|cx| ToolbarTextField::new("#RRGGBB", cx)),
-            },
+            format_toolbar: FormatToolbarState::new(cx),
             debounce_generation: 0,
             sync_in_flight: is_connected,
             close_sync_bypassed: false,
             allow_close: false,
             app_lock_prompt,
-            note_lock_modal: None,
             locked_note_unlock,
             temp_unlocked_notes: HashMap::new(),
             last_activity: Instant::now(),
@@ -355,6 +352,8 @@ impl NotepadWindow {
         this.start_periodic_sync_loop(window, cx);
         this.start_idle_lock_loop(window, cx);
         this.start_update_install_loop(window, cx);
+        this.start_reminder_loop(window, cx);
+        this.maybe_notify_due_reminders();
         if startup_cfg.launch_on_startup
             && let Some(exe) = current_exe_path()
         {
@@ -364,6 +363,51 @@ impl NotepadWindow {
             this.start_update_check(false, window, cx);
         }
         this
+    }
+
+    fn start_reminder_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                let ok = this
+                    .update_in(cx, |this, _window, cx| {
+                        let cfg = cx.global::<Config>();
+                        this.reminders = collect_reminders(
+                            &this.workspace_index,
+                            &cfg.daily_reminder,
+                            Local::now().naive_local(),
+                        );
+                        this.maybe_notify_due_reminders();
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !ok {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn maybe_notify_due_reminders(&mut self) {
+        let mut newly_due = Vec::new();
+        for rem in &self.reminders {
+            if rem.is_due
+                && !self.dismissed_reminder_ids.contains(&rem.id)
+                && !self.notified_reminder_ids.contains(&rem.id)
+            {
+                newly_due.push((rem.id.clone(), rem.title.clone(), rem.due_at_iso.clone()));
+            }
+        }
+        for (id, title, due_at) in newly_due {
+            self.notified_reminder_ids.insert(id);
+            dispatch_windows_toast_notification(
+                "FOLIO Reminder",
+                &format!("{title} ({due_at})"),
+            );
+        }
     }
 
     fn start_update_install_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -472,7 +516,6 @@ impl NotepadWindow {
         if self.app_lock_prompt.is_some()
             || self.settings_modal.is_some()
             || self.pending_modal.is_some()
-            || self.note_lock_modal.is_some()
             || self.command_palette.is_some()
             || self.mood_insights_modal.is_some()
             || self.memory_gallery_modal.is_some()
@@ -598,7 +641,6 @@ impl NotepadWindow {
         self.temp_unlocked_notes.clear();
         self.locked_note_unlock.passphrase.clear();
         self.locked_note_unlock.error = None;
-        self.note_lock_modal = None;
         self.settings_modal = None;
         let prompt = AppLockPromptState::new(cx);
         window.focus(&prompt.focus, cx);
@@ -685,163 +727,6 @@ impl NotepadWindow {
             }
             Err(_) => {
                 self.locked_note_unlock.error = Some("Incorrect passphrase".to_owned());
-                cx.notify();
-            }
-        }
-    }
-
-    fn ensure_active_note_saved_for_lock(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.journals_active {
-            if self.journal_note.is_none() {
-                self.create_active_journal(window, cx);
-            }
-            return self.journal_note.is_some();
-        }
-        let Some(note_entity) = self.workspace.read(cx).active_note().cloned() else {
-            return false;
-        };
-        if note_entity.read(cx).path.is_some() {
-            return true;
-        }
-
-        let base = journal_base_folder(&cx.global::<Config>().sync);
-        if let Err(err) = std::fs::create_dir_all(&base) {
-            self.toast_message = Some(format!("Failed to prepare note folder: {err}"));
-            cx.notify();
-            return false;
-        }
-        let (raw, raw_title) = {
-            let note = note_entity.read(cx);
-            let text = note.buffer().export_text();
-            let first_line = text
-                .lines()
-                .map(str::trim)
-                .find(|l| !l.is_empty() && !l.starts_with("---"))
-                .map(|l| l.trim_start_matches('#').trim())
-                .filter(|l| !l.is_empty())
-                .unwrap_or("Untitled Note")
-                .to_owned();
-            (text, first_line)
-        };
-        let sanitized: String = raw_title
-            .chars()
-            .map(|c| {
-                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control() {
-                    '-'
-                } else {
-                    c
-                }
-            })
-            .collect();
-        let stem = sanitized.trim().trim_matches('.').chars().take(64).collect::<String>();
-        let stem = if stem.is_empty() { "Untitled Note".to_owned() } else { stem };
-
-        let mut candidate = base.join(format!("{stem}.md"));
-        let mut suffix = 2usize;
-        while candidate.exists() {
-            candidate = base.join(format!("{stem}-{suffix}.md"));
-            suffix += 1;
-        }
-        match write_note(&candidate, &raw, None, false) {
-            Ok(mtime) => {
-                note_entity.update(cx, |note, cx| {
-                    note.mark_saved(candidate.clone(), mtime);
-                    cx.notify();
-                });
-                self.mark_synced_save_if_needed(&candidate, cx);
-                self.refresh_sidebar_entries(cx);
-                true
-            }
-            Err(err) => {
-                self.toast_message = Some(format!("Failed to save note before locking: {err}"));
-                cx.notify();
-                false
-            }
-        }
-    }
-
-    fn confirm_lock_active_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &mut self.note_lock_modal else {
-            return;
-        };
-        let pass = modal.passphrase.clone();
-        if pass.chars().count() < 4 {
-            modal.error = Some("Passphrase must be at least 4 characters".to_owned());
-            cx.notify();
-            return;
-        }
-        if pass != modal.confirm {
-            modal.error = Some("Passphrases do not match".to_owned());
-            cx.notify();
-            return;
-        }
-        let is_journal = modal.is_journal;
-        let path_and_raw: Option<(PathBuf, String)> = if is_journal {
-            let base = journal_base_folder(&cx.global::<Config>().sync);
-            let p = journal_file_path(&base, self.journal.selected_date);
-            self.journal_note.as_ref().map(|n| {
-                let existing = std::fs::read_to_string(&p).ok();
-                let body = n.read(cx).buffer().export_text();
-                let full = compose_journal_preserving_metadata(
-                    existing.as_deref(),
-                    &body,
-                    self.journal_mood,
-                );
-                (p, full)
-            })
-        } else {
-            self.workspace.read(cx).active_note().and_then(|n| {
-                let note = n.read(cx);
-                note.path
-                    .clone()
-                    .map(|p| (p, note.buffer().export_text()))
-            })
-        };
-
-        let Some((path, raw)) = path_and_raw else {
-            if let Some(m) = &mut self.note_lock_modal {
-                m.error = Some("Save this note before locking it.".to_owned());
-            }
-            cx.notify();
-            return;
-        };
-
-        match lock_note_markdown(&raw, &pass) {
-            Ok(locked) => {
-                if let Err(err) = write_note(&path, &locked, None, true) {
-                    if let Some(m) = &mut self.note_lock_modal {
-                        m.error = Some(err.to_string());
-                    }
-                    cx.notify();
-                    return;
-                }
-                let canon = canonical_path_key(&path);
-                self.temp_unlocked_notes.remove(&canon);
-                self.note_lock_modal = None;
-                self.locked_note_unlock.passphrase.clear();
-                self.locked_note_unlock.error = None;
-                self.mark_synced_save_if_needed(&path, cx);
-                self.refresh_sidebar_entries(cx);
-                if is_journal {
-                    self.load_journal_for_date(self.journal.selected_date, window, cx);
-                } else if let Some(note_entity) = self.workspace.read(cx).active_note().cloned() {
-                    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                    note_entity.update(cx, |note, _| {
-                        note.reload_from_disk("🔒 Locked note", default_line_ending(), mtime);
-                    });
-                }
-                window.focus(&self.locked_note_unlock.focus, cx);
-                self.toast_message = Some("Note encrypted and locked.".to_owned());
-                cx.notify();
-            }
-            Err(err) => {
-                if let Some(m) = &mut self.note_lock_modal {
-                    m.error = Some(err.to_string());
-                }
                 cx.notify();
             }
         }
@@ -1478,9 +1363,75 @@ impl NotepadWindow {
             filter: String::new(),
             items,
             lightbox_index: None,
+            context_menu: None,
             focus,
         });
         cx.notify();
+    }
+
+    fn copy_gallery_image_to_clipboard(&mut self, item: &MemoryGalleryItem, cx: &mut Context<Self>) {
+        match std::fs::read(&item.image_path) {
+            Ok(bytes) => {
+                let format = image_format_for_path(&item.image_path);
+                let img = Image::from_bytes(format, bytes);
+                cx.write_to_clipboard(ClipboardItem {
+                    entries: vec![ClipboardEntry::Image(img)],
+                });
+                self.toast_message =
+                    Some("Image copied to clipboard — paste anywhere to share.".to_owned());
+            }
+            Err(err) => {
+                self.toast_message = Some(format!("Failed to read image: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_gallery_image_as(&mut self, item: MemoryGalleryItem, cx: &mut Context<Self>) {
+        let default_dir = item
+            .image_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| journal_base_folder(&cx.global::<Config>().sync));
+        let filename = item
+            .image_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("memory.png")
+            .to_owned();
+        let src_path = item.image_path;
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&filename));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dest))) = rx.await {
+                let msg = match std::fs::copy(&src_path, &dest) {
+                    Ok(_) => format!("Saved image to {}", dest.display()),
+                    Err(err) => format!("Failed to save image: {err}"),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.toast_message = Some(msg);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reveal_gallery_image(&mut self, item: &MemoryGalleryItem, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", item.image_path.display()))
+                .spawn();
+            self.toast_message = Some(format!("Revealed {}", item.image_path.display()));
+            cx.notify();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(parent) = item.image_path.parent() {
+                self.toast_message = Some(format!("Image location: {}", parent.display()));
+                cx.notify();
+            }
+        }
     }
 
     fn export_active_note(
@@ -1763,9 +1714,20 @@ impl NotepadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let discarded = self.workspace.read(cx).note_for_tab(tab_id).and_then(|n| {
+            let note = n.read(cx);
+            note.is_dirty()
+                .then(|| (note.buffer().export_text(), note.path.clone()))
+        });
         self.workspace.update(cx, |ws, cx| {
             ws.close_tab(tab_id, cx);
         });
+        if let Some((raw, path)) = discarded {
+            let base = journal_base_folder(&cx.global::<Config>().sync);
+            if delete_unreferenced_assets_for_markdowns(&base, &[(raw, path)]) > 0 {
+                self.refresh_sidebar_entries(cx);
+            }
+        }
         if close_window_after {
             self.request_window_close(window, cx);
             return;
@@ -1994,6 +1956,7 @@ impl NotepadWindow {
     fn refresh_sidebar_entries(&mut self, cx: &App) {
         let cfg = cx.global::<Config>();
         let base = journal_base_folder(&cfg.sync);
+        let _ = purge_all_expired_history(&base, Self::epoch_secs_now(), HISTORY_RETENTION_DAYS);
         self.sidebar_scan = scan_sync_folder_contents(&base);
         self.workspace_index = WorkspaceIndex::scan(&base, &cfg.favorite_categories);
         self.trash_items = list_trash(&base).unwrap_or_default();
@@ -2002,6 +1965,7 @@ impl NotepadWindow {
             &cfg.daily_reminder,
             Local::now().naive_local(),
         );
+        self.maybe_notify_due_reminders();
         let _ = self.workspace_index.save_cache(&app_index_cache_path());
     }
 
@@ -2629,8 +2593,32 @@ impl Render for NotepadWindow {
             .size_full()
             .bg(theme.bg_canvas)
             .text_color(theme.text_primary)
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.last_activity = Instant::now();
+                if this.format_toolbar.active_menu.is_some() {
+                    this.format_toolbar.close_menu();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.format_toolbar.update_color_drag(ev.position, cx) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if let Some((is_hl, hex)) = this.format_toolbar.finish_color_drag() {
+                    let patch = crate::core::markdown::InlineStylePatch {
+                        color: (!is_hl).then_some(Some(hex.clone())),
+                        background_color: is_hl.then_some(Some(hex)),
+                        ..Default::default()
+                    };
+                    if let Some(ed) = this.active_editor_entity() {
+                        ed.update(cx, |e, cx| {
+                            e.apply_style_patch(&patch, window, cx);
+                        });
+                    }
+                    cx.notify();
+                }
             }))
             .on_key_down(cx.listener(|this, _, _, _| {
                 this.last_activity = Instant::now();
@@ -2705,7 +2693,7 @@ impl Render for NotepadWindow {
                     this.zen_mode = false;
                 }
                 this.toast_message = None;
-                this.format_toolbar.active_menu = None;
+                this.format_toolbar.close_menu();
                 cx.notify();
             }))
             .when(pane_layout.show_chrome, |el| el.child(tab_bar));
@@ -2933,11 +2921,10 @@ impl Render for NotepadWindow {
         };
 
         let locked_disk_info = self.active_locked_disk_note(cx);
-        let is_locked_on_disk = locked_disk_info.is_some();
         let is_temp_unlocked = locked_disk_info
             .as_ref()
             .is_some_and(|(canon, _, _)| self.temp_unlocked_notes.contains_key(canon));
-        let show_locked_card = is_locked_on_disk && !is_temp_unlocked;
+        let show_locked_card = locked_disk_info.is_some() && !is_temp_unlocked;
 
         let main_pane: AnyElement = if let Some((_canon, lock_title, _raw)) =
             locked_disk_info.filter(|(canon, _, _)| !self.temp_unlocked_notes.contains_key(canon))
@@ -3097,12 +3084,15 @@ impl Render for NotepadWindow {
 
         let vt_menu = view_handle.clone();
         let vt_apply = view_handle.clone();
+        let vt_wheel = view_handle.clone();
+        let vt_slider = view_handle.clone();
         let vt_clear = view_handle.clone();
         let vt_img = view_handle.clone();
         let vt_raw = view_handle.clone();
 
         let format_toolbar_visible =
             !show_locked_card && (!self.journals_active || self.journal_editor.is_some());
+        let active_style_for_toggle = active_style.clone();
         let format_toolbar_el = format_toolbar_visible.then(|| {
             render_format_toolbar(
                 &mut self.format_toolbar,
@@ -3116,19 +3106,24 @@ impl Render for NotepadWindow {
                 cx,
                 FormatToolbarActions {
                     on_toggle_menu: Arc::new(move |menu, _w, cx| {
+                        let style_snap = active_style_for_toggle.clone();
                         vt_menu.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu =
-                                if this.format_toolbar.active_menu == Some(menu) {
-                                    None
-                                } else {
-                                    Some(menu)
-                                };
+                            if this.format_toolbar.active_menu == Some(menu) {
+                                this.format_toolbar.close_menu();
+                            } else {
+                                this.format_toolbar.active_menu = Some(menu);
+                                this.format_toolbar.color_picker.synced_for_menu = None;
+                                this.format_toolbar
+                                    .sync_picker_for_menu(menu, &style_snap, cx);
+                            }
                             cx.notify();
                         });
                     }),
-                    on_apply_style: Arc::new(move |patch, window, cx| {
+                    on_apply_style: Arc::new(move |patch, close_menu, window, cx| {
                         vt_apply.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            if close_menu {
+                                this.format_toolbar.close_menu();
+                            }
                             if let Some(ed) = this.active_editor_entity() {
                                 ed.update(cx, |e, cx| {
                                     e.apply_style_patch(&patch, window, cx);
@@ -3138,9 +3133,21 @@ impl Render for NotepadWindow {
                             cx.notify();
                         });
                     }),
+                    on_wheel_mouse_down: Arc::new(move |pos, is_hl, _w, cx| {
+                        vt_wheel.update(cx, |this, cx| {
+                            this.format_toolbar.begin_wheel_drag(pos, is_hl, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_slider_mouse_down: Arc::new(move |pos, is_hl, _w, cx| {
+                        vt_slider.update(cx, |this, cx| {
+                            this.format_toolbar.begin_value_drag(pos, is_hl, cx);
+                            cx.notify();
+                        });
+                    }),
                     on_clear_style: Box::new(move |window, cx| {
                         vt_clear.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            this.format_toolbar.close_menu();
                             if let Some(ed) = this.active_editor_entity() {
                                 ed.update(cx, |e, cx| {
                                     e.clear_selection_style(window, cx);
@@ -3152,13 +3159,13 @@ impl Render for NotepadWindow {
                     }),
                     on_insert_image: Box::new(move |window, cx| {
                         vt_img.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            this.format_toolbar.close_menu();
                             this.insert_image_via_picker(window, cx);
                         });
                     }),
                     on_toggle_raw_mode: Box::new(move |window, cx| {
                         vt_raw.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            this.format_toolbar.close_menu();
                             if let Some(ed) = this.active_editor_entity() {
                                 ed.update(cx, |e, cx| e.toggle_raw_mode(window, cx));
                             }
@@ -3381,8 +3388,6 @@ impl Render for NotepadWindow {
         let vp_res_rev = view_handle.clone();
         let vp_open_rel = view_handle.clone();
         let vp_export = view_handle.clone();
-        let vp_lock = view_handle.clone();
-        let vp_relock = view_handle.clone();
         let vp_key = view_handle.clone();
         let mut properties_render = self.properties.clone();
         properties_render.is_open = pane_layout.show_properties;
@@ -3391,14 +3396,13 @@ impl Render for NotepadWindow {
             prop_note_ref,
             &prop_meta,
             &prop_cats,
-            is_locked_on_disk,
-            is_temp_unlocked,
             &theme,
             PropertiesDrawerActions {
                 on_close: Box::new(move |_, cx| {
                     vp_close.update(cx, |this, cx| {
                         this.properties.is_open = false;
                         this.properties.active_field = None;
+                        this.properties.reminder_picker_open = false;
                         cx.notify();
                     });
                 }),
@@ -3458,6 +3462,28 @@ impl Render for NotepadWindow {
                     vp_commit.update(cx, |this, cx| {
                         this.commit_drawer_field(field, window, cx);
                     });
+                }),
+                on_reminder_picker: Arc::new({
+                    let vp_rem_picker = view_handle.clone();
+                    move |action, window, cx| {
+                        vp_rem_picker.update(cx, |this, cx| {
+                            let current = this.active_note_metadata(cx).reminder;
+                            if let Some(ts) = this
+                                .properties
+                                .apply_reminder_picker_action(action, current.as_deref())
+                            {
+                                this.patch_active_note_metadata(
+                                    &NoteMetadataPatch {
+                                        reminder: Some(Some(ts)),
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        });
+                    }
                 }),
                 on_move_to_trash: Box::new(move |window, cx| {
                     vp_trash.update(cx, |this, cx| {
@@ -3530,41 +3556,6 @@ impl Render for NotepadWindow {
                 on_export_note: Arc::new(move |fmt, window, cx| {
                     vp_export.update(cx, |this, cx| {
                         this.export_active_note(fmt, window, cx);
-                    });
-                }),
-                on_request_lock_note: Box::new(move |window, cx| {
-                    vp_lock.update(cx, |this, cx| {
-                        if !this.ensure_active_note_saved_for_lock(window, cx) {
-                            return;
-                        }
-                        let modal = NoteLockModalState::new(this.journals_active, cx);
-                        window.focus(&modal.focus, cx);
-                        this.note_lock_modal = Some(modal);
-                        cx.notify();
-                    });
-                }),
-                on_relock_temp_note: Box::new(move |window, cx| {
-                    vp_relock.update(cx, |this, cx| {
-                        if let Some((canon, _, _)) = this.active_locked_disk_note(cx) {
-                            this.temp_unlocked_notes.remove(&canon);
-                            if this.journals_active {
-                                this.load_journal_for_date(this.journal.selected_date, window, cx);
-                            } else if let Some(note_entity) =
-                                this.workspace.read(cx).active_note().cloned()
-                            {
-                                let mtime = std::fs::metadata(&canon).and_then(|m| m.modified()).ok();
-                                note_entity.update(cx, |note, _| {
-                                    note.reload_from_disk(
-                                        "🔒 Locked note",
-                                        default_line_ending(),
-                                        mtime,
-                                    );
-                                });
-                            }
-                            window.focus(&this.locked_note_unlock.focus, cx);
-                            this.toast_message = Some("Locked note view again.".to_owned());
-                            cx.notify();
-                        }
                     });
                 }),
                 on_key_down: Box::new(move |ev, window, cx| {
@@ -3814,6 +3805,7 @@ impl Render for NotepadWindow {
             let vm_close_lb = view_handle.clone();
             let vm_step = view_handle.clone();
             let vm_open_parent = view_handle.clone();
+            let vm_ctx = view_handle.clone();
             let vm_clear = view_handle.clone();
             let vm_key = view_handle.clone();
             root = root.child(render_memory_gallery_modal(
@@ -3830,6 +3822,7 @@ impl Render for NotepadWindow {
                     on_open_lightbox: Rc::new(move |idx, _, cx| {
                         vm_open_lb.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
+                                m.context_menu = None;
                                 m.lightbox_index = Some(idx);
                             }
                             cx.notify();
@@ -3838,6 +3831,7 @@ impl Render for NotepadWindow {
                     on_close_lightbox: Box::new(move |_, cx| {
                         vm_close_lb.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
+                                m.context_menu = None;
                                 m.lightbox_index = None;
                             }
                             cx.notify();
@@ -3846,6 +3840,7 @@ impl Render for NotepadWindow {
                     on_step_lightbox: Rc::new(move |delta, _, cx| {
                         vm_step.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
+                                m.context_menu = None;
                                 let len = m.filtered_items().len();
                                 if len > 0
                                     && let Some(cur) = m.lightbox_index
@@ -3863,10 +3858,51 @@ impl Render for NotepadWindow {
                             this.open_card_path(p, window, cx);
                         });
                     }),
+                    on_context_action: Rc::new(move |action, window, cx| {
+                        vm_ctx.update(cx, |this, cx| match action {
+                            GalleryContextAction::OpenMenu(item, pos) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = Some((item, pos));
+                                }
+                                cx.notify();
+                            }
+                            GalleryContextAction::CloseMenu => {
+                                if let Some(m) = &mut this.memory_gallery_modal
+                                    && m.context_menu.is_some()
+                                {
+                                    m.context_menu = None;
+                                    cx.notify();
+                                }
+                            }
+                            GalleryContextAction::ShareCopyImage(item) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = None;
+                                }
+                                this.copy_gallery_image_to_clipboard(&item, cx);
+                            }
+                            GalleryContextAction::SaveImageAs(item) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = None;
+                                }
+                                this.save_gallery_image_as(item, cx);
+                            }
+                            GalleryContextAction::RevealInExplorer(item) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = None;
+                                }
+                                this.reveal_gallery_image(&item, cx);
+                            }
+                            GalleryContextAction::OpenNote(path) => {
+                                this.memory_gallery_modal = None;
+                                this.open_card_path(path, window, cx);
+                            }
+                        });
+                    }),
                     on_clear_filter: Box::new(move |_, cx| {
                         vm_clear.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
                                 m.filter.clear();
+                                m.context_menu = None;
                                 m.lightbox_index = None;
                             }
                             cx.notify();
@@ -3877,6 +3913,10 @@ impl Render for NotepadWindow {
                             if ev.keystroke.key == "escape" {
                                 cx.stop_propagation();
                                 if let Some(m) = &mut this.memory_gallery_modal
+                                    && m.context_menu.is_some()
+                                {
+                                    m.context_menu = None;
+                                } else if let Some(m) = &mut this.memory_gallery_modal
                                     && m.lightbox_index.is_some()
                                 {
                                     m.lightbox_index = None;
@@ -4452,59 +4492,6 @@ impl Render for NotepadWindow {
             ));
         }
 
-        if let Some(note_lock_state) = &self.note_lock_modal {
-            let vn_field = view_handle.clone();
-            let vn_ok = view_handle.clone();
-            let vn_cancel = view_handle.clone();
-            let vn_key = view_handle.clone();
-            root = root.child(render_note_lock_modal(
-                note_lock_state,
-                &theme,
-                NoteLockModalActions {
-                    on_select_field: Rc::new(move |f: NoteLockField, window, cx| {
-                        vn_field.update(cx, |this, cx| {
-                            if let Some(m) = &mut this.note_lock_modal {
-                                m.active_field = f;
-                                window.focus(&m.focus, cx);
-                            }
-                            cx.notify();
-                        });
-                    }),
-                    on_confirm: Box::new(move |window, cx| {
-                        vn_ok.update(cx, |this, cx| {
-                            this.confirm_lock_active_note(window, cx);
-                        });
-                    }),
-                    on_cancel: Box::new(move |window, cx| {
-                        vn_cancel.update(cx, |this, cx| {
-                            this.note_lock_modal = None;
-                            this.focus_active_content(window, cx);
-                            cx.notify();
-                        });
-                    }),
-                    on_key_down: Box::new(move |ev, window, cx| {
-                        vn_key.update(cx, |this, cx| {
-                            if ev.keystroke.key == "escape" {
-                                this.note_lock_modal = None;
-                                this.focus_active_content(window, cx);
-                                cx.notify();
-                                return;
-                            }
-                            if ev.keystroke.key == "enter" {
-                                this.confirm_lock_active_note(window, cx);
-                                return;
-                            }
-                            if let Some(m) = &mut this.note_lock_modal
-                                && m.handle_key_down(ev)
-                            {
-                                cx.notify();
-                            }
-                        });
-                    }),
-                },
-            ));
-        }
-
         if let Some(pal_state) = &self.command_palette {
             let entries = self.palette_entries_for_workspace();
             let filtered = filter_palette_entries(&entries, &pal_state.query);
@@ -4634,6 +4621,60 @@ impl Render for NotepadWindow {
     }
 }
 
+fn image_format_for_path(path: &Path) -> ImageFormat {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+        Some("gif") => ImageFormat::Gif,
+        Some("webp") => ImageFormat::Webp,
+        Some("svg") => ImageFormat::Svg,
+        _ => ImageFormat::Png,
+    }
+}
+
+fn xml_escape_toast(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn build_windows_toast_script(title: &str, body: &str) -> String {
+    let ps_title = xml_escape_toast(title).replace('\'', "''");
+    let ps_body = xml_escape_toast(body).replace('\'', "''");
+    format!(
+        "$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime];\
+$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime];\
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;\
+$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{ps_title}</text><text id=\"2\">{ps_body}</text></binding></visual></toast>');\
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);\
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)"
+    )
+}
+
+fn dispatch_windows_toast_notification(title: &str, body: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = build_windows_toast_script(title, body);
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (title, body);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4683,6 +4724,23 @@ mod tests {
                 show_chrome: false,
             }
         );
+    }
+
+    #[test]
+    fn windows_toast_script_escapes_xml_and_quotes() {
+        let script = build_windows_toast_script("FOLIO's Reminder", "Pay <tax> & rent");
+        assert!(script.contains("FOLIO&apos;s Reminder"));
+        assert!(script.contains("Pay &lt;tax&gt; &amp; rent"));
+        assert!(script.contains("ToastNotificationManager"));
+    }
+
+    #[test]
+    fn image_format_for_path_maps_extensions() {
+        assert_eq!(image_format_for_path(Path::new("a/b.png")), ImageFormat::Png);
+        assert_eq!(image_format_for_path(Path::new("a/b.JPG")), ImageFormat::Jpeg);
+        assert_eq!(image_format_for_path(Path::new("a/b.jpeg")), ImageFormat::Jpeg);
+        assert_eq!(image_format_for_path(Path::new("a/b.gif")), ImageFormat::Gif);
+        assert_eq!(image_format_for_path(Path::new("a/b.webp")), ImageFormat::Webp);
     }
 }
 

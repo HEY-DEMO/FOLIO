@@ -80,7 +80,14 @@ pub fn discard_empty_journal(base_folder: &Path, date: NaiveDate) -> Result<bool
     if !path.is_file() {
         return Ok(false);
     }
+    let raw = std::fs::read_to_string(&path).ok();
     std::fs::remove_file(&path).map_err(|e| StorageError::from_io(&path, e))?;
+    if let Some(content) = raw {
+        let _ = crate::storage::assets::delete_unreferenced_assets_for_markdowns(
+            base_folder,
+            &[(content, Some(path))],
+        );
+    }
     Ok(true)
 }
 

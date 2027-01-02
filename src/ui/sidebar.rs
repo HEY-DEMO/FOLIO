@@ -133,7 +133,7 @@ pub fn render_sidebar(
     trash_count: usize,
     _app_lock_enabled: bool,
     sync_config: &SyncConfig,
-    sync_status: &SyncStatus,
+    _sync_status: &SyncStatus,
     can_go_back: bool,
     can_go_forward: bool,
     theme: &Theme,
@@ -144,19 +144,6 @@ pub fn render_sidebar(
 
     let hover = theme.bg_tab_hover;
     let active_bg = theme.bg_card_selected;
-    let workspace_label = sync_config
-        .sync_folder
-        .as_ref()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| "Local Notes".to_owned());
-    let account_badge = sync_config
-        .github_username
-        .as_deref()
-        .and_then(|u| u.chars().next())
-        .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "F".to_owned());
 
     let visible_entries = entries.to_vec();
 
@@ -217,69 +204,6 @@ pub fn render_sidebar(
                         theme,
                         actions.on_forward,
                     )),
-            ),
-    );
-
-    // Row 2: Workspace / SyncFolder header + Account pill
-    let dot_color = match sync_status {
-        SyncStatus::Synced => theme.status_success,
-        SyncStatus::OfflinePending | SyncStatus::PendingLocal => theme.status_warning,
-        SyncStatus::Conflict { .. } | SyncStatus::Error(_) => theme.status_error,
-        _ => theme.text_muted,
-    };
-    inner = inner.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .id("sidebar-workspace-pill")
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .h(px(32.0))
-                    .px(px(8.0))
-                    .rounded(px(8.0))
-                    .bg(theme.bg_card)
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSettings), cx);
-                    })
-                    .child(div().size(px(8.0)).rounded_full().bg(dot_color))
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(theme.text_primary)
-                            .truncate()
-                            .child(workspace_label),
-                    ),
-            )
-            .child(
-                div()
-                    .id("sidebar-account-avatar")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded_full()
-                    .bg(theme.accent_soft)
-                    .border_1()
-                    .border_color(theme.border_subtle)
-                    .text_size(px(11.5))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.accent_primary)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSettings), cx);
-                    })
-                    .child(account_badge),
             ),
     );
 

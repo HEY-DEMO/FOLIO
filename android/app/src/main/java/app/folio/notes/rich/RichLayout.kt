@@ -79,3 +79,79 @@ fun dragXPercent(currentPercent: Int, deltaPx: Float, freeWidthPx: Float): Int {
     val next = currentPercent.coerceIn(0, 100) + (deltaPx / freeWidthPx) * 100f
     return kotlin.math.round(next).toInt().coerceIn(0, 100)
 }
+
+enum class MemoryResizeHandle {
+    TOP,
+    BOTTOM,
+    LEFT,
+    RIGHT,
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT,
+}
+
+const val MEMORY_MIN_WIDTH = 120f
+const val MEMORY_MIN_HEIGHT = 80f
+const val MEMORY_MAX_HEIGHT = 900f
+
+data class MemoryResizeResult(
+    val width: Int,
+    val height: Int?,
+)
+
+/**
+ * Computes target `(width, height)` in dp for horizontal, vertical, or diagonal Memory drags.
+ * Mirrors `folio_core::core::markdown::layout::compute_memory_resize`.
+ */
+fun computeMemoryResize(
+    handle: MemoryResizeHandle,
+    startWidth: Float,
+    startHeight: Float,
+    startHasCustomHeight: Boolean,
+    dx: Float,
+    dy: Float,
+    maxWidth: Float,
+): MemoryResizeResult {
+    val hiW = maxWidth.coerceAtLeast(MEMORY_MIN_WIDTH)
+    val baseW = startWidth.coerceIn(MEMORY_MIN_WIDTH, hiW)
+    val baseH = startHeight.coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)
+
+    return when (handle) {
+        MemoryResizeHandle.RIGHT -> MemoryResizeResult(
+            width = kotlin.math.round((baseW + dx).coerceIn(MEMORY_MIN_WIDTH, hiW)).toInt(),
+            height = kotlin.math.round(baseH).toInt(),
+        )
+        MemoryResizeHandle.LEFT -> MemoryResizeResult(
+            width = kotlin.math.round((baseW - dx).coerceIn(MEMORY_MIN_WIDTH, hiW)).toInt(),
+            height = kotlin.math.round(baseH).toInt(),
+        )
+        MemoryResizeHandle.BOTTOM -> MemoryResizeResult(
+            width = kotlin.math.round(baseW).toInt(),
+            height = kotlin.math.round((baseH + dy).coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)).toInt(),
+        )
+        MemoryResizeHandle.TOP -> MemoryResizeResult(
+            width = kotlin.math.round(baseW).toInt(),
+            height = kotlin.math.round((baseH - dy).coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)).toInt(),
+        )
+        MemoryResizeHandle.TOP_LEFT,
+        MemoryResizeHandle.TOP_RIGHT,
+        MemoryResizeHandle.BOTTOM_LEFT,
+        MemoryResizeHandle.BOTTOM_RIGHT -> {
+            val sdx = if (handle == MemoryResizeHandle.TOP_RIGHT || handle == MemoryResizeHandle.BOTTOM_RIGHT) dx else -dx
+            val sdy = if (handle == MemoryResizeHandle.BOTTOM_LEFT || handle == MemoryResizeHandle.BOTTOM_RIGHT) dy else -dy
+            val denom = (baseW * baseW + baseH * baseH).coerceAtLeast(1f)
+            val proj = (sdx * baseW + sdy * baseH) / denom
+            val minScale = maxOf(MEMORY_MIN_WIDTH / baseW, MEMORY_MIN_HEIGHT / baseH)
+            val maxScale = minOf(hiW / baseW, MEMORY_MAX_HEIGHT / baseH).coerceAtLeast(minScale)
+            val scale = (1f + proj).coerceIn(minScale, maxScale)
+            val nextW = kotlin.math.round((baseW * scale).coerceIn(MEMORY_MIN_WIDTH, hiW)).toInt()
+            val nextH = if (startHasCustomHeight) {
+                kotlin.math.round((baseH * scale).coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)).toInt()
+            } else {
+                null
+            }
+            MemoryResizeResult(width = nextW, height = nextH)
+        }
+    }
+}

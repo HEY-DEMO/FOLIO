@@ -103,7 +103,7 @@ fun JournalPane(
     onLiveBlockValueChange: (RichBlockView, TextFieldValue) -> Unit,
     onImageClick: (RichBlockView) -> Unit,
     onImageDragX: (RichBlockView, Int) -> Unit,
-    onImageResize: (RichBlockView, Int) -> Unit,
+    onImageResize: (RichBlockView, Int, Int?) -> Unit,
     onImageRemove: (RichBlockView) -> Unit,
     resolveAssetPath: (String) -> String?,
     liveEnhancements: FolioLiveEnhancements = FolioLiveEnhancements(emptyList(), emptyList()),

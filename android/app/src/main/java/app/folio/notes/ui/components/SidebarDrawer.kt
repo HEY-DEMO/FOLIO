@@ -171,68 +171,10 @@ fun SidebarDrawerContent(
                 }
             }
 
-            // Account / GitHub Sync Card
-            val workspaceLabel = File(syncFolderPath).name.ifEmpty { "sync_repo" }
-            val dotColor = when (syncStatus) {
-                is FolioSyncStatus.Synced -> palette.accentPrimary
-                is FolioSyncStatus.OfflinePending, is FolioSyncStatus.PendingLocal -> palette.textPrimary
-                is FolioSyncStatus.Conflict, is FolioSyncStatus.Error -> palette.statusError
-                else -> palette.textMuted
-            }
-            val accountInitial = githubUsername?.firstOrNull()?.uppercase() ?: "?"
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(onClick = onOpenSettings),
-                shape = RoundedCornerShape(16.dp),
-                color = palette.bgCard,
-                border = BorderStroke(1.dp, palette.borderSubtle),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = githubUsername?.let { "@$it" } ?: "Not Connected",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Folder: $workspaceLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(palette.accentPrimary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = accountInitial,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.accentPrimary,
-                        )
-                    }
-                }
-            }
-
             // Search bar + New regular note button
+            @Suppress("UNUSED_VARIABLE")
+            val ignoredSyncMeta = Triple(syncFolderPath, githubUsername, syncStatus)
+            val ignoredOpenSettings = onOpenSettings
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

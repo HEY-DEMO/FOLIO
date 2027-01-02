@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -36,8 +36,120 @@ fn file_modified_ms(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn collect_markdown_files_in(dir: &Path, skip_internal: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if skip_internal
+            && (name_str.eq_ignore_ascii_case(".folio")
+                || name_str.eq_ignore_ascii_case("assets")
+                || name_str.starts_with('.'))
+        {
+            continue;
+        }
+        if path.is_dir() {
+            collect_markdown_files_in(&path, skip_internal, out);
+        } else if path.is_file()
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+/// Resolves every `Memory` asset path referenced inside `markdown`.
+pub fn referenced_asset_paths_in_markdown(
+    markdown: &str,
+    note_path: Option<&Path>,
+    base_folder: &Path,
+) -> BTreeSet<PathBuf> {
+    let mut refs = BTreeSet::new();
+    let (_meta, body) = split_note_metadata(markdown);
+    for block in parse_rich_blocks(body) {
+        let DocBlock::Image { src, .. } = block else {
+            continue;
+        };
+        if let Some(resolved) =
+            resolve_markdown_asset_path(&src, note_path, Some(base_folder), base_folder)
+        {
+            refs.insert(canonical_path_key(&resolved));
+        }
+    }
+    refs
+}
+
+fn collect_trashed_asset_refs(base_folder: &Path) -> BTreeSet<PathBuf> {
+    let mut refs = BTreeSet::new();
+    let trash_dir = base_folder.join(".folio").join("trash");
+    let mut md_files = Vec::new();
+    collect_markdown_files_in(&trash_dir, false, &mut md_files);
+    for md_path in md_files {
+        if let Ok(raw) = std::fs::read_to_string(&md_path) {
+            // Note: trashed notes may have lived at arbitrary folder depths before moving into .folio/trash,
+            // so pass `None` as note_path to resolve against `base_folder/assets/`.
+            refs.extend(referenced_asset_paths_in_markdown(&raw, None, base_folder));
+        }
+    }
+    refs
+}
+
+fn collect_all_referenced_assets(base_folder: &Path) -> BTreeSet<PathBuf> {
+    let mut refs = collect_trashed_asset_refs(base_folder);
+    let mut active_files = Vec::new();
+    collect_markdown_files_in(base_folder, true, &mut active_files);
+    for md_path in active_files {
+        if let Ok(raw) = std::fs::read_to_string(&md_path) {
+            refs.extend(referenced_asset_paths_in_markdown(
+                &raw,
+                Some(&md_path),
+                base_folder,
+            ));
+        }
+    }
+    refs
+}
+
+/// Deletes `assets/` files referenced by discarded/purged markdown when zero remaining notes reference them.
+pub fn delete_unreferenced_assets_for_markdowns(
+    base_folder: &Path,
+    discarded: &[(String, Option<PathBuf>)],
+) -> usize {
+    let mut candidates = BTreeSet::new();
+    for (raw, note_path) in discarded {
+        candidates.extend(referenced_asset_paths_in_markdown(
+            raw,
+            note_path.as_deref(),
+            base_folder,
+        ));
+    }
+    if candidates.is_empty() {
+        return 0;
+    }
+
+    let assets_root = canonical_path_key(&base_folder.join("assets"));
+    let live_refs = collect_all_referenced_assets(base_folder);
+    let mut deleted = 0usize;
+    for path in candidates {
+        if !path.starts_with(&assets_root) {
+            continue;
+        }
+        if !live_refs.contains(&path) && std::fs::remove_file(&path).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
 pub fn scan_memory_gallery(sync_folder: &Path, index: &WorkspaceIndex) -> Vec<MemoryGalleryItem> {
     let mut by_disk_path: BTreeMap<PathBuf, MemoryGalleryItem> = BTreeMap::new();
+    let trashed_refs = collect_trashed_asset_refs(sync_folder);
 
     for entry in &index.entries {
         let Ok(raw) = std::fs::read_to_string(&entry.path) else {
@@ -86,7 +198,7 @@ pub fn scan_memory_gallery(sync_folder: &Path, index: &WorkspaceIndex) -> Vec<Me
                 continue;
             }
             let canon_img = canonical_path_key(&path);
-            if by_disk_path.contains_key(&canon_img) {
+            if by_disk_path.contains_key(&canon_img) || trashed_refs.contains(&canon_img) {
                 continue;
             }
             let fname = path
@@ -501,5 +613,79 @@ mod tests {
             .find(|i| i.markdown_src == "assets/orphan.png")
             .expect("orphan asset");
         assert!(orphan.parent_path.is_none());
+    }
+
+    #[test]
+    fn hides_trashed_memories_and_deletes_unreferenced_assets_on_discard_or_purge() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = dir.path();
+        let bytes = encode_png_bytes(160, 120);
+
+        let keep_note = sync.join("keep.md");
+        let shared_asset = save_memory_image(
+            MemoryImageSource::EncodedBytes {
+                bytes: &bytes,
+                stem_hint: "shared",
+            },
+            Some(&keep_note),
+            Some(sync),
+            sync,
+        )
+        .unwrap();
+        std::fs::write(&keep_note, format!("# Keep\n\n![shared]({})\n", shared_asset.markdown_src))
+            .unwrap();
+
+        let discard_note = sync.join("discard.md");
+        let unique_asset = save_memory_image(
+            MemoryImageSource::EncodedBytes {
+                bytes: &bytes,
+                stem_hint: "unique",
+            },
+            Some(&discard_note),
+            Some(sync),
+            sync,
+        )
+        .unwrap();
+        let discard_raw = format!(
+            "# Discard\n\n![unique]({})\n![shared]({})\n",
+            unique_asset.markdown_src, shared_asset.markdown_src
+        );
+
+        // Discarding an unsaved draft deletes unique_asset, preserves shared_asset
+        let deleted = delete_unreferenced_assets_for_markdowns(
+            sync,
+            &[(discard_raw, Some(discard_note.clone()))],
+        );
+        assert_eq!(deleted, 1);
+        assert!(!unique_asset.disk_path.exists());
+        assert!(shared_asset.disk_path.exists());
+
+        // Moving a note with a unique memory to Trash hides it from MemoryGallery while kept for Restore
+        let trash_note = sync.join("trashed.md");
+        let trashed_asset = save_memory_image(
+            MemoryImageSource::EncodedBytes {
+                bytes: &bytes,
+                stem_hint: "trashed",
+            },
+            Some(&trash_note),
+            Some(sync),
+            sync,
+        )
+        .unwrap();
+        std::fs::write(
+            &trash_note,
+            format!("# Trashed\n\n![t]({})\n", trashed_asset.markdown_src),
+        )
+        .unwrap();
+
+        let item = crate::trash::move_to_trash(sync, "trashed.md", 1_700_000_000).unwrap();
+        let index = WorkspaceIndex::scan(sync, &[]);
+        let gallery = scan_memory_gallery(sync, &index);
+        assert!(!gallery.iter().any(|g| g.image_path == canonical_path_key(&trashed_asset.disk_path)));
+        assert!(trashed_asset.disk_path.exists());
+
+        // Permanent deletion deletes its unreferenced asset
+        crate::trash::delete_forever(sync, &item.id).unwrap();
+        assert!(!trashed_asset.disk_path.exists());
     }
 }

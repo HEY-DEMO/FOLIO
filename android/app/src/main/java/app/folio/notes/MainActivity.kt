@@ -1,6 +1,7 @@
 package app.folio.notes
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -79,10 +80,10 @@ import app.folio.notes.ui.components.LiveMarkdownEditor
 import app.folio.notes.ui.components.LockedNoteUnlockCard
 import app.folio.notes.ui.components.MarkdownEditorPane
 import app.folio.notes.ui.components.MemoryGalleryScreen
+import app.folio.notes.ui.components.galleryShareMimeType
 import app.folio.notes.ui.components.MemoryImageSettingsDialog
 import app.folio.notes.ui.components.MoodInsightsScreen
 import app.folio.notes.ui.components.NoteListScreen
-import app.folio.notes.ui.components.NoteLockDialog
 import app.folio.notes.ui.components.NotePropertiesSheet
 import app.folio.notes.ui.components.PendingConfirmDialog
 import app.folio.notes.ui.components.RichFormatToolbar
@@ -100,6 +101,7 @@ import app.folio.notes.ui.navigation.shouldShowBottomNav
 import app.folio.notes.ui.relativeDisplayPath
 import app.folio.notes.ui.theme.FolioMaterialTheme
 import app.folio.notes.ui.theme.FolioPalette
+import uniffi.folio_ffi.FolioMemoryGalleryItem
 import uniffi.folio_ffi.FolioNoteListScope
 import kotlinx.coroutines.launch
 import uniffi.folio_ffi.FolioTextStats
@@ -318,6 +320,27 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) viewModel.insertMemoryImage(uri)
+    }
+
+    var pendingGallerySaveItem by remember { mutableStateOf<FolioMemoryGalleryItem?>(null) }
+    val saveGalleryImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*"),
+    ) { uri ->
+        val srcPath = pendingGallerySaveItem?.imagePath
+        pendingGallerySaveItem = null
+        if (uri != null && srcPath != null) {
+            val saved = runCatching {
+                val src = java.io.File(srcPath)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { input -> input.copyTo(out) }
+                }
+            }.isSuccess
+            android.widget.Toast.makeText(
+                context,
+                if (saved) "Saved image to device." else "Could not save image.",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
     }
 
     BackHandler(
@@ -567,6 +590,11 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                                         onCloseLightbox = { viewModel.closeLightbox() },
                                         onStepLightbox = { viewModel.stepLightbox(it) },
                                         onOpenParent = { viewModel.openGalleryParent(it) },
+                                        onShareImage = { item -> shareGalleryImage(context, item) },
+                                        onSaveImage = { item ->
+                                            pendingGallerySaveItem = item
+                                            saveGalleryImageLauncher.launch(java.io.File(item.imagePath).name)
+                                        },
                                     )
                                 }
                                 PrimaryDestination.INSIGHTS -> {
@@ -656,7 +684,7 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                                             onLiveBlockValueChange = { block, value -> viewModel.onLiveBlockValueChange(block, value) },
                                             onImageClick = { viewModel.onImageClick(it) },
                                             onImageDragX = { block, x -> viewModel.moveImageHorizontally(block, x) },
-                                            onImageResize = { block, w -> viewModel.resizeImage(block, w) },
+                                            onImageResize = { block, w, h -> viewModel.resizeImage(block, w, h) },
                                             onImageRemove = { block -> viewModel.removeImage(block) },
                                             resolveAssetPath = { src ->
                                                 viewModel.resolveAssetPath(
@@ -689,7 +717,7 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                                             onBlockValueChange = { block, value -> viewModel.onLiveBlockValueChange(block, value) },
                                             onImageClick = { viewModel.onImageClick(it) },
                                             onImageDragX = { block, x -> viewModel.moveImageHorizontally(block, x) },
-                                            onImageResize = { block, w -> viewModel.resizeImage(block, w) },
+                                            onImageResize = { block, w, h -> viewModel.resizeImage(block, w, h) },
                                             onImageRemove = { block -> viewModel.removeImage(block) },
                                             resolveAssetPath = { src -> viewModel.resolveAssetPath(src, activeTab.path) },
                                             enhancements = viewModel.enhancementsFor(activeTab.value.text),
@@ -859,8 +887,8 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
             MemoryImageSettingsDialog(
                 palette = palette,
                 block = selectedImage,
-                onUpdate = { width, align, xPercent, wrap ->
-                    viewModel.updateImage(selectedImage, width, align, xPercent, wrap)
+                onUpdate = { width, height, align, xPercent, wrap ->
+                    viewModel.updateImage(selectedImage, width, height, align, xPercent, wrap)
                 },
                 onDismiss = { viewModel.dismissImageSettings() },
             )
@@ -905,8 +933,6 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                 activeCategories = propCats,
                 allCategories = state.sidebar.favoriteCategories,
                 canMoveToTrash = canMoveToTrash,
-                isLockedOnDisk = state.isActiveLockedOnDisk,
-                isTempUnlocked = state.isActiveTempUnlocked,
                 relations = state.noteRelations,
                 revisions = state.noteHistory,
                 selectedRevisionId = state.selectedRevisionId,
@@ -929,17 +955,7 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                     val stem = propTitle.removeSuffix(".md").ifEmpty { "note" }
                     exportZipNoteLauncher.launch("$stem.zip")
                 },
-                onRequestLockNote = { viewModel.openNoteLockDialog() },
-                onRelockTempNote = { viewModel.relockActiveTempNote() },
                 onDismiss = { viewModel.togglePropertiesSheet(false) },
-            )
-        }
-
-        if (state.noteLockDialogOpen) {
-            NoteLockDialog(
-                palette = palette,
-                onEncrypt = { viewModel.lockActiveNote(it) },
-                onDismiss = { viewModel.closeNoteLockDialog() },
             )
         }
 
@@ -953,5 +969,33 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
             )
         }
     }
+}
+
+private fun shareGalleryImage(context: Context, item: FolioMemoryGalleryItem) {
+    val srcFile = java.io.File(item.imagePath)
+    if (!srcFile.isFile) {
+        android.widget.Toast.makeText(context, "Image file not found.", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    val filesRoot = context.filesDir.canonicalPath
+    val cacheRoot = context.cacheDir.canonicalPath
+    val canonSrc = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
+    val shareFile = if (canonSrc.startsWith(filesRoot) || canonSrc.startsWith(cacheRoot)) {
+        srcFile
+    } else {
+        val shareDir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+        java.io.File(shareDir, srcFile.name).also { dst -> srcFile.copyTo(dst, overwrite = true) }
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        shareFile,
+    )
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = galleryShareMimeType(item.imagePath)
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(shareIntent, "Share Memory"))
 }
 

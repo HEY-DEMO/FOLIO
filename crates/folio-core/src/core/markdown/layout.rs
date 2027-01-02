@@ -75,6 +75,96 @@ pub fn square_wrap_regions_min(
     regions
 }
 
+/// Resize perimeter handle on a `Memory` image card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImageResizeHandle {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+pub const MEMORY_MIN_WIDTH: f32 = 120.0;
+pub const MEMORY_MIN_HEIGHT: f32 = 80.0;
+pub const MEMORY_MAX_HEIGHT: f32 = 900.0;
+
+/// Computes the target `(width, height)` for horizontal, vertical, or diagonal `Memory` drags.
+///
+/// - `Left` / `Right` edges adjust width independently while holding `start_h` fixed.
+/// - `Top` / `Bottom` edges adjust height independently while holding `start_w` fixed.
+/// - Corner handles scale proportionally along the diagonal, preserving `None` height when the
+///   image follows natural aspect ratio or scaling `Some(height)` proportionally when custom.
+pub fn compute_memory_resize(
+    handle: ImageResizeHandle,
+    start_w: f32,
+    start_h: f32,
+    start_has_custom_h: bool,
+    dx: f32,
+    dy: f32,
+    max_w: f32,
+) -> (u32, Option<u32>) {
+    let min_w = MEMORY_MIN_WIDTH;
+    let hi_w = max_w.max(min_w);
+    let base_w = start_w.clamp(min_w, hi_w);
+    let base_h = start_h.clamp(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT);
+
+    match handle {
+        ImageResizeHandle::Right => {
+            let next_w = (base_w + dx).clamp(min_w, hi_w).round() as u32;
+            (next_w, Some(base_h.round() as u32))
+        }
+        ImageResizeHandle::Left => {
+            let next_w = (base_w - dx).clamp(min_w, hi_w).round() as u32;
+            (next_w, Some(base_h.round() as u32))
+        }
+        ImageResizeHandle::Bottom => {
+            let next_h = (base_h + dy)
+                .clamp(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)
+                .round() as u32;
+            (base_w.round() as u32, Some(next_h))
+        }
+        ImageResizeHandle::Top => {
+            let next_h = (base_h - dy)
+                .clamp(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)
+                .round() as u32;
+            (base_w.round() as u32, Some(next_h))
+        }
+        ImageResizeHandle::TopLeft
+        | ImageResizeHandle::TopRight
+        | ImageResizeHandle::BottomLeft
+        | ImageResizeHandle::BottomRight => {
+            let sdx = match handle {
+                ImageResizeHandle::TopRight | ImageResizeHandle::BottomRight => dx,
+                _ => -dx,
+            };
+            let sdy = match handle {
+                ImageResizeHandle::BottomLeft | ImageResizeHandle::BottomRight => dy,
+                _ => -dy,
+            };
+            let denom = (base_w * base_w + base_h * base_h).max(1.0);
+            let proj = (sdx * base_w + sdy * base_h) / denom;
+            let min_scale = (min_w / base_w).max(MEMORY_MIN_HEIGHT / base_h);
+            let max_scale = (hi_w / base_w).min(MEMORY_MAX_HEIGHT / base_h).max(min_scale);
+            let scale = (1.0 + proj).clamp(min_scale, max_scale);
+            let next_w = (base_w * scale).clamp(min_w, hi_w).round() as u32;
+            let next_h = if start_has_custom_h {
+                Some(
+                    (base_h * scale)
+                        .clamp(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)
+                        .round() as u32,
+                )
+            } else {
+                None
+            };
+            (next_w, next_h)
+        }
+    }
+}
+
 /// Computes all horizontal regions left free beside a `Memory` image (>= 1px).
 pub fn square_wrap_regions(
     container_width: f32,
@@ -566,5 +656,55 @@ mod tests {
         assert!(visual.len() >= 3);
         assert_eq!(visual[2].x_start, 0.0);
         assert!(visual[2].width > 120.0);
+    }
+
+    #[test]
+    fn compute_memory_resize_supports_horizontal_vertical_and_diagonal_handles() {
+        // Horizontal right edge changes width while keeping height fixed.
+        assert_eq!(
+            compute_memory_resize(ImageResizeHandle::Right, 300.0, 200.0, false, 60.0, 45.0, 720.0),
+            (360, Some(200))
+        );
+        // Horizontal left edge shrinks/grows width oppositely.
+        assert_eq!(
+            compute_memory_resize(ImageResizeHandle::Left, 300.0, 200.0, true, -50.0, 20.0, 720.0),
+            (350, Some(200))
+        );
+        // Vertical bottom edge changes height independently while keeping width fixed.
+        assert_eq!(
+            compute_memory_resize(ImageResizeHandle::Bottom, 300.0, 200.0, false, 40.0, 120.0, 720.0),
+            (300, Some(320))
+        );
+        // Vertical top edge shrinks/grows height upward and clamps to min 80.
+        assert_eq!(
+            compute_memory_resize(ImageResizeHandle::Top, 300.0, 150.0, false, 0.0, 120.0, 720.0),
+            (300, Some(80))
+        );
+        // Diagonal bottom-right scales proportionally keeping natural aspect when no custom height yet.
+        assert_eq!(
+            compute_memory_resize(
+                ImageResizeHandle::BottomRight,
+                300.0,
+                200.0,
+                false,
+                150.0,
+                100.0,
+                720.0
+            ),
+            (450, None)
+        );
+        // Diagonal top-left scales proportionally AND preserves custom height ratio when already stretched.
+        assert_eq!(
+            compute_memory_resize(
+                ImageResizeHandle::TopLeft,
+                300.0,
+                200.0,
+                true,
+                -150.0,
+                -100.0,
+                720.0
+            ),
+            (450, Some(300))
+        );
     }
 }

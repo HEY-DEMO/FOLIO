@@ -79,4 +79,32 @@ class RichLayoutTest {
         assertEquals(100, dragXPercent(currentPercent = 80, deltaPx = 200f, freeWidthPx = 200f))
         assertEquals(50, dragXPercent(currentPercent = 50, deltaPx = 40f, freeWidthPx = 0f))
     }
+
+    @Test
+    fun computeMemoryResizeSupportsHorizontalVerticalAndDiagonalHandles() {
+        assertEquals(
+            MemoryResizeResult(width = 360, height = 200),
+            computeMemoryResize(MemoryResizeHandle.RIGHT, 300f, 200f, false, 60f, 45f, 720f),
+        )
+        assertEquals(
+            MemoryResizeResult(width = 350, height = 200),
+            computeMemoryResize(MemoryResizeHandle.LEFT, 300f, 200f, true, -50f, 20f, 720f),
+        )
+        assertEquals(
+            MemoryResizeResult(width = 300, height = 320),
+            computeMemoryResize(MemoryResizeHandle.BOTTOM, 300f, 200f, false, 40f, 120f, 720f),
+        )
+        assertEquals(
+            MemoryResizeResult(width = 300, height = 80),
+            computeMemoryResize(MemoryResizeHandle.TOP, 300f, 150f, false, 0f, 120f, 720f),
+        )
+        assertEquals(
+            MemoryResizeResult(width = 450, height = null),
+            computeMemoryResize(MemoryResizeHandle.BOTTOM_RIGHT, 300f, 200f, false, 150f, 100f, 720f),
+        )
+        assertEquals(
+            MemoryResizeResult(width = 450, height = 300),
+            computeMemoryResize(MemoryResizeHandle.TOP_LEFT, 300f, 200f, true, -150f, -100f, 720f),
+        )
+    }
 }

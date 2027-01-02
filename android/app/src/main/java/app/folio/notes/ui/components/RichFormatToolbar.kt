@@ -1,9 +1,12 @@
 package app.folio.notes.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,8 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,13 +78,115 @@ import app.folio.notes.rich.StylePatch
 import app.folio.notes.ui.theme.FolioPalette
 import app.folio.notes.ui.theme.FolioShapes
 import app.folio.notes.ui.theme.parseHexColor
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 enum class ToolbarMenu {
     FONT,
     SIZE,
     TEXT_COLOR,
     HIGHLIGHT,
+}
+
+data class HsvColor(
+    val hueDeg: Float,
+    val saturation: Float,
+    val value: Float,
+)
+
+fun hsvToRgbTriple(hsv: HsvColor): Triple<Int, Int, Int> {
+    val h = ((hsv.hueDeg % 360f) + 360f) % 360f
+    val s = hsv.saturation.coerceIn(0f, 1f)
+    val v = hsv.value.coerceIn(0f, 1f)
+    val c = v * s
+    val x = c * (1f - abs(((h / 60f) % 2f) - 1f))
+    val m = v - c
+    val (r1, g1, b1) = when {
+        h < 60f -> Triple(c, x, 0f)
+        h < 120f -> Triple(x, c, 0f)
+        h < 180f -> Triple(0f, c, x)
+        h < 240f -> Triple(0f, x, c)
+        h < 300f -> Triple(x, 0f, c)
+        else -> Triple(c, 0f, x)
+    }
+    return Triple(
+        ((r1 + m) * 255f).roundToInt().coerceIn(0, 255),
+        ((g1 + m) * 255f).roundToInt().coerceIn(0, 255),
+        ((b1 + m) * 255f).roundToInt().coerceIn(0, 255),
+    )
+}
+
+fun hsvToHex(hsv: HsvColor): String {
+    val (r, g, b) = hsvToRgbTriple(hsv)
+    return "#%02x%02x%02x".format(r, g, b)
+}
+
+fun hsvToRgbInt(hsv: HsvColor): Int {
+    val (r, g, b) = hsvToRgbTriple(hsv)
+    return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+}
+
+fun rgbToHsv(r: Int, g: Int, b: Int): HsvColor {
+    val rf = r.coerceIn(0, 255) / 255f
+    val gf = g.coerceIn(0, 255) / 255f
+    val bf = b.coerceIn(0, 255) / 255f
+    val maxVal = max(rf, max(gf, bf))
+    val minVal = min(rf, min(gf, bf))
+    val delta = maxVal - minVal
+    val hue = if (delta <= 1e-6f) {
+        0f
+    } else if (abs(maxVal - rf) <= 1e-6f) {
+        val raw = ((gf - bf) / delta) % 6f
+        60f * (if (raw < 0f) raw + 6f else raw)
+    } else if (abs(maxVal - gf) <= 1e-6f) {
+        60f * (((bf - rf) / delta) + 2f)
+    } else {
+        60f * (((rf - gf) / delta) + 4f)
+    }
+    val sat = if (maxVal <= 1e-6f) 0f else delta / maxVal
+    return HsvColor(if (hue >= 360f) 0f else hue, sat.coerceIn(0f, 1f), maxVal.coerceIn(0f, 1f))
+}
+
+fun hexToHsv(hex: String): HsvColor? {
+    val clean = hex.trim().removePrefix("#")
+    val (r, g, b) = when (clean.length) {
+        3 -> {
+            val r = clean.substring(0, 1).toIntOrNull(16) ?: return null
+            val g = clean.substring(1, 2).toIntOrNull(16) ?: return null
+            val b = clean.substring(2, 3).toIntOrNull(16) ?: return null
+            Triple((r shl 4) or r, (g shl 4) or g, (b shl 4) or b)
+        }
+        6, 8 -> {
+            val r = clean.substring(0, 2).toIntOrNull(16) ?: return null
+            val g = clean.substring(2, 4).toIntOrNull(16) ?: return null
+            val b = clean.substring(4, 6).toIntOrNull(16) ?: return null
+            Triple(r, g, b)
+        }
+        else -> return null
+    }
+    return rgbToHsv(r, g, b)
+}
+
+fun wheelOffsetToHueSat(dx: Float, dy: Float, radius: Float): Pair<Float, Float> {
+    if (radius <= 1e-6f) return 0f to 0f
+    val dist = hypot(dx, dy)
+    val sat = (dist / radius).coerceIn(0f, 1f)
+    var hue = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+    if (hue < 0f) hue += 360f
+    return (if (hue >= 360f) 0f else hue) to sat
+}
+
+fun hueSatToWheelOffset(hueDeg: Float, saturation: Float, radius: Float): Pair<Float, Float> {
+    val rad = (hueDeg * PI / 180.0)
+    val r = saturation.coerceIn(0f, 1f) * max(radius, 0f)
+    return (r * cos(rad)).toFloat() to (r * sin(rad)).toFloat()
 }
 
 data class FormatBarDisplayState(
@@ -424,14 +533,15 @@ fun RichFormatToolbar(
                     palette = palette,
                     swatches = TEXT_COLOR_SWATCHES,
                     activeHex = activeStyle.color,
+                    defaultFallbackHex = "#3b82f6",
                     onPick = { hex ->
                         onApplyPatch(StylePatch.setColor(hex))
                         openSheet = null
                     },
-                    onPickCustomHex = { hex ->
+                    onLivePick = { hex ->
                         onApplyPatch(StylePatch(color = hex))
-                        openSheet = null
                     },
+                    onClose = { openSheet = null },
                 )
             }
 
@@ -441,14 +551,15 @@ fun RichFormatToolbar(
                     palette = palette,
                     swatches = HIGHLIGHT_SWATCHES,
                     activeHex = activeStyle.backgroundColor,
+                    defaultFallbackHex = "#fef08a",
                     onPick = { hex ->
                         onApplyPatch(StylePatch.setBackgroundColor(hex))
                         openSheet = null
                     },
-                    onPickCustomHex = { hex ->
+                    onLivePick = { hex ->
                         onApplyPatch(StylePatch(backgroundColor = hex))
-                        openSheet = null
                     },
+                    onClose = { openSheet = null },
                 )
             }
         }
@@ -462,29 +573,227 @@ private fun ColorPickerSheetBody(
     palette: FolioPalette,
     swatches: List<Pair<String, String?>>,
     activeHex: String?,
+    defaultFallbackHex: String,
     onPick: (String?) -> Unit,
-    onPickCustomHex: (String) -> Unit,
+    onLivePick: (String) -> Unit,
+    onClose: () -> Unit,
 ) {
+    val initialHsv = remember(activeHex) {
+        (activeHex?.let(::hexToHsv) ?: hexToHsv(defaultFallbackHex)) ?: HsvColor(210f, 0.75f, 0.96f)
+    }
+    var hsv by remember(activeHex) { mutableStateOf(initialHsv) }
+    var hexText by remember(activeHex) { mutableStateOf(hsvToHex(initialHsv)) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(horizontal = 20.dp)
             .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(Color(hsvToRgbInt(hsv)))
+                        .border(1.dp, palette.borderSubtle, CircleShape),
+                )
+                Text(
+                    text = hexText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary,
+                )
+                TextButton(onClick = onClose) {
+                    Text("Done")
+                }
+            }
+        }
         SwatchFlowGrid(
             palette = palette,
             swatches = swatches,
             activeHex = activeHex,
             onPick = onPick,
         )
-        HexApplyRow(palette = palette, onApply = onPickCustomHex)
+        HorizontalDivider(color = palette.borderHairline)
+        Text(
+            text = "Color Range Circle",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.textSecondary,
+        )
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            ColorRangeWheel(
+                hsv = hsv,
+                palette = palette,
+                onHsvChange = { updated ->
+                    hsv = updated
+                    hexText = hsvToHex(updated)
+                },
+                onCommit = { updated ->
+                    onLivePick(hsvToHex(updated))
+                },
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Brightness",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+            )
+            Slider(
+                value = hsv.value,
+                onValueChange = { v ->
+                    val updated = hsv.copy(value = v.coerceIn(0f, 1f))
+                    hsv = updated
+                    hexText = hsvToHex(updated)
+                },
+                onValueChangeFinished = {
+                    onLivePick(hsvToHex(hsv))
+                },
+                valueRange = 0f..1f,
+                modifier = Modifier.weight(1f),
+                colors = SliderDefaults.colors(
+                    thumbColor = palette.accentPrimary,
+                    activeTrackColor = palette.accentPrimary,
+                    inactiveTrackColor = palette.borderSubtle,
+                ),
+            )
+        }
+        HexApplyRow(
+            palette = palette,
+            hexText = hexText,
+            onHexTextChange = { hexText = it },
+            onApply = { normalized ->
+                hexToHsv(normalized)?.let { hsv = it }
+                hexText = normalized
+                onLivePick(normalized)
+            },
+        )
+    }
+}
+
+@Composable
+private fun ColorRangeWheel(
+    hsv: HsvColor,
+    palette: FolioPalette,
+    onHsvChange: (HsvColor) -> Unit,
+    onCommit: (HsvColor) -> Unit,
+) {
+    val hueColors = remember {
+        listOf(
+            Color(0xFFFF0000),
+            Color(0xFFFFFF00),
+            Color(0xFF00FF00),
+            Color(0xFF00FFFF),
+            Color(0xFF0000FF),
+            Color(0xFFFF00FF),
+            Color(0xFFFF0000),
+        )
+    }
+    var latestHsv by remember(hsv) { mutableStateOf(hsv) }
+
+    fun updateFromOffset(pos: Offset, widthPx: Float, heightPx: Float): HsvColor {
+        val cx = widthPx * 0.5f
+        val cy = heightPx * 0.5f
+        val radius = (min(widthPx, heightPx) * 0.5f).coerceAtLeast(1f)
+        val (h, s) = wheelOffsetToHueSat(pos.x - cx, pos.y - cy, radius)
+        val v = if (latestHsv.value < 0.05f) 1f else latestHsv.value
+        val updated = HsvColor(h, s, v)
+        latestHsv = updated
+        onHsvChange(updated)
+        return updated
+    }
+
+    Canvas(
+        modifier = Modifier
+            .size(184.dp)
+            .clip(CircleShape)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val updated = updateFromOffset(offset, size.width.toFloat(), size.height.toFloat())
+                    onCommit(updated)
+                }
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        updateFromOffset(offset, size.width.toFloat(), size.height.toFloat())
+                    },
+                    onDrag = { change, _ ->
+                        change.consume()
+                        updateFromOffset(change.position, size.width.toFloat(), size.height.toFloat())
+                    },
+                    onDragEnd = {
+                        onCommit(latestHsv)
+                    },
+                )
+            },
+    ) {
+        val radius = size.minDimension * 0.5f
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        drawCircle(
+            brush = Brush.sweepGradient(hueColors, center = center),
+            radius = radius,
+            center = center,
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color.White, Color.Transparent),
+                center = center,
+                radius = radius,
+            ),
+            radius = radius,
+            center = center,
+        )
+        if (hsv.value < 1f) {
+            drawCircle(
+                color = Color.Black.copy(alpha = (1f - hsv.value).coerceIn(0f, 1f)),
+                radius = radius,
+                center = center,
+            )
+        }
+        drawCircle(
+            color = palette.borderSubtle,
+            radius = radius,
+            center = center,
+            style = Stroke(width = 1.5.dp.toPx()),
+        )
+        val (dx, dy) = hueSatToWheelOffset(hsv.hueDeg, hsv.saturation, (radius - 6.dp.toPx()).coerceAtLeast(1f))
+        val selectorCenter = Offset(center.x + dx, center.y + dy)
+        val selectedColor = Color(hsvToRgbInt(hsv))
+        drawCircle(
+            color = selectedColor,
+            radius = 8.dp.toPx(),
+            center = selectorCenter,
+        )
+        drawCircle(
+            color = if (hsv.value > 0.55f) Color(0xFF111827) else Color.White,
+            radius = 8.dp.toPx(),
+            center = selectorCenter,
+            style = Stroke(width = 2.dp.toPx()),
+        )
     }
 }
 
@@ -539,9 +848,10 @@ private fun SwatchFlowGrid(
 @Composable
 private fun HexApplyRow(
     palette: FolioPalette,
+    hexText: String,
+    onHexTextChange: (String) -> Unit,
     onApply: (String) -> Unit,
 ) {
-    var hexText by remember { mutableStateOf("") }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -549,7 +859,7 @@ private fun HexApplyRow(
     ) {
         OutlinedTextField(
             value = hexText,
-            onValueChange = { hexText = it },
+            onValueChange = onHexTextChange,
             singleLine = true,
             label = { Text("Custom #RRGGBB") },
             shape = FolioShapes.SmallShape,
@@ -561,7 +871,6 @@ private fun HexApplyRow(
                 if (parsed != null) {
                     val normalized = "#" + hexText.trim().removePrefix("#").lowercase()
                     onApply(normalized)
-                    hexText = ""
                 }
             },
         ) {

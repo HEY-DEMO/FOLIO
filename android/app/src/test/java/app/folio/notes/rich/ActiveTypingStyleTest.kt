@@ -78,4 +78,19 @@ class ActiveTypingStyleTest {
         assertTrue(active.shouldInsertStyled(midSpanStyle))
         assertFalse(active.shouldInsertStyled(RichStyle()))
     }
+
+    @Test
+    fun applyPatchArmsTypingAcrossCursorMoveUntilDisarmed() {
+        val active = ActiveTypingStyle()
+        assertFalse(active.isArmed)
+
+        active.applyPatch(StylePatch(fontFamily = "Georgia", color = "#ef4444"))
+        assertTrue(active.isArmed)
+
+        active.disarm()
+        assertFalse(active.isArmed)
+
+        active.syncFrom(RichStyle())
+        assertFalse(active.isArmed)
+    }
 }

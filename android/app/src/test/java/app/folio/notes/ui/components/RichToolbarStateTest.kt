@@ -37,8 +37,56 @@ class RichToolbarStateTest {
     }
 
     @Test
-    fun notePropertiesExposesLockActionForAnyUnlockedNoteOrJournal() {
-        assertTrue(canShowNoteLockAction(isLockedOnDisk = false))
-        assertFalse(canShowNoteLockAction(isLockedOnDisk = true))
+    fun colorWheelMathRoundtripsHexAndClampsWheelPoints() {
+        assertEquals("#ff0000", hsvToHex(HsvColor(0f, 1f, 1f)))
+        assertEquals("#00ff00", hsvToHex(HsvColor(120f, 1f, 1f)))
+        assertEquals("#0000ff", hsvToHex(HsvColor(240f, 1f, 1f)))
+        assertEquals("#ffffff", hsvToHex(HsvColor(180f, 0f, 1f)))
+
+        val parsed = hexToHsv("#3b82f6")!!
+        assertEquals("#3b82f6", hsvToHex(parsed))
+
+        val (hRim, sRim) = wheelOffsetToHueSat(0f, 200f, 80f)
+        assertEquals(90f, hRim, 0.01f)
+        assertEquals(1f, sRim, 0.001f)
+
+        val (h, s) = wheelOffsetToHueSat(-30f, 40f, 80f)
+        val (dx, dy) = hueSatToWheelOffset(h, s, 80f)
+        assertEquals(-30f, dx, 0.01f)
+        assertEquals(40f, dy, 0.01f)
+    }
+
+    @Test
+    fun reminderPickerHelpersParseExistingAndFormatZeroPaddedTimestamps() {
+        val fallback = java.time.LocalDateTime.of(2027, 1, 2, 16, 40)
+        assertEquals(ReminderPickerParts(2027, 1, 2, 9, 0), parseReminderPickerParts("", fallback))
+        assertEquals(
+            ReminderPickerParts(2027, 5, 19, 14, 5),
+            parseReminderPickerParts("2027-05-19 14:05", fallback),
+        )
+        assertEquals(
+            "2027-02-09 07:05",
+            formatReminderPickerTimestamp(2027, 2, 9, 7, 5),
+        )
+    }
+
+    @Test
+    fun memoryGalleryHelpersResolveParentLabelAndMimeType() {
+        val journalItem = uniffi.folio_ffi.FolioMemoryGalleryItem(
+            imagePath = "/tmp/photo.jpg",
+            alt = "Memory",
+            parentPath = "/tmp/journals/2027-01-01.md",
+            parentTitle = "Jan 1",
+            journalDate = "2027-01-01",
+            isJournal = true,
+            modifiedEpochSecs = 100uL,
+        )
+        assertEquals("Open Journal", galleryParentActionLabel(journalItem))
+        assertEquals("image/jpeg", galleryShareMimeType(journalItem.imagePath))
+        assertEquals(
+            "Open Note",
+            galleryParentActionLabel(journalItem.copy(isJournal = false, journalDate = null)),
+        )
+        assertEquals("image/png", galleryShareMimeType("shot.PNG"))
     }
 }

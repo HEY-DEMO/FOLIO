@@ -3,9 +3,11 @@ package app.folio.notes.ui.components
 import android.graphics.BitmapFactory
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +35,12 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -341,6 +348,7 @@ private fun InsightStatTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MemoryGalleryScreen(
     palette: FolioPalette,
@@ -353,8 +361,11 @@ fun MemoryGalleryScreen(
     onCloseLightbox: () -> Unit,
     onStepLightbox: (Int) -> Unit,
     onOpenParent: (FolioMemoryGalleryItem) -> Unit,
+    onShareImage: (FolioMemoryGalleryItem) -> Unit,
+    onSaveImage: (FolioMemoryGalleryItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var tileMenuIndex by remember(items, filter) { mutableStateOf<Int?>(null) }
     val filtered = remember(items, filter) {
         val needle = filter.trim().lowercase()
         if (needle.isEmpty()) items else items.filter {
@@ -414,47 +425,86 @@ fun MemoryGalleryScreen(
                     val bmp by produceState<ImageBitmap?>(initialValue = null, item.imagePath) {
                         value = withContext(Dispatchers.IO) { decodeSampledBitmap(item.imagePath, 420) }
                     }
-                    Surface(
-                        onClick = { onOpenLightbox(index) },
-                        shape = FolioShapes.FeedCardShape,
-                        color = palette.bgCard,
-                        border = BorderStroke(1.dp, palette.borderSubtle),
-                    ) {
-                        Column {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(130.dp)
-                                    .background(palette.bgCanvas),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp!!,
-                                        contentDescription = item.alt,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                    Box {
+                        Surface(
+                            shape = FolioShapes.FeedCardShape,
+                            color = palette.bgCard,
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(FolioShapes.FeedCardShape)
+                                .combinedClickable(
+                                    onClick = { onOpenLightbox(index) },
+                                    onLongClick = { tileMenuIndex = index },
+                                ),
+                        ) {
+                            Column {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(130.dp)
+                                        .background(palette.bgCanvas),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp!!,
+                                            contentDescription = item.alt,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text("Loading…", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Text(
+                                        text = item.alt,
+                                        color = palette.textPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                } else {
-                                    Text("Loading…", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        text = item.journalDate ?: item.parentTitle ?: "Unlinked asset",
+                                        color = palette.textMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    text = item.alt,
-                                    color = palette.textPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = item.journalDate ?: item.parentTitle ?: "Unlinked asset",
-                                    color = palette.textMuted,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                        }
+                        DropdownMenu(
+                            expanded = tileMenuIndex == index,
+                            onDismissRequest = { tileMenuIndex = null },
+                        ) {
+                            if (item.parentPath != null) {
+                                DropdownMenuItem(
+                                    text = { Text(galleryParentActionLabel(item)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        tileMenuIndex = null
+                                        onOpenParent(item)
+                                    },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("Share Image") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                onClick = {
+                                    tileMenuIndex = null
+                                    onShareImage(item)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Save to Device") },
+                                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                onClick = {
+                                    tileMenuIndex = null
+                                    onSaveImage(item)
+                                },
+                            )
                         }
                     }
                 }
@@ -493,16 +543,48 @@ fun MemoryGalleryScreen(
                             IconButton(onClick = { zoomScale = computeZoomToggleTarget(zoomScale) }) {
                                 Icon(Icons.Rounded.ZoomIn, contentDescription = "Toggle zoom", tint = palette.textPrimary)
                             }
-                            if (activeItem.parentPath != null) {
-                                IconButton(onClick = { onOpenParent(activeItem) }) {
-                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = "Open parent", tint = palette.accentPrimary)
-                                }
-                            }
                             IconButton(onClick = { onStepLightbox(-1) }) {
                                 Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous", tint = palette.textPrimary)
                             }
                             IconButton(onClick = { onStepLightbox(1) }) {
                                 Icon(Icons.Rounded.ChevronRight, contentDescription = "Next", tint = palette.textPrimary)
+                            }
+                            var lightboxMenuOpen by remember(activeItem.imagePath) { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { lightboxMenuOpen = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Image actions", tint = palette.textPrimary)
+                                }
+                                DropdownMenu(
+                                    expanded = lightboxMenuOpen,
+                                    onDismissRequest = { lightboxMenuOpen = false },
+                                ) {
+                                    if (activeItem.parentPath != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(galleryParentActionLabel(activeItem)) },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                            onClick = {
+                                                lightboxMenuOpen = false
+                                                onOpenParent(activeItem)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Share Image") },
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                        onClick = {
+                                            lightboxMenuOpen = false
+                                            onShareImage(activeItem)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Save to Device") },
+                                        leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                        onClick = {
+                                            lightboxMenuOpen = false
+                                            onSaveImage(activeItem)
+                                        },
+                                    )
+                                }
                             }
                             IconButton(onClick = onCloseLightbox) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textPrimary)
@@ -550,4 +632,15 @@ private fun decodeSampledBitmap(path: String, maxEdge: Int): ImageBitmap? {
     }
     val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeFile(file.absolutePath, decodeOpts)?.asImageBitmap()
+}
+
+fun galleryParentActionLabel(item: FolioMemoryGalleryItem): String =
+    if (item.isJournal) "Open Journal" else "Open Note"
+
+fun galleryShareMimeType(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "png" -> "image/png"
+    else -> "image/*"
 }

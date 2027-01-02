@@ -69,17 +69,26 @@ data class StylePatch(
 class ActiveTypingStyle(initial: RichStyle = RichStyle()) {
     var style: RichStyle = initial
         private set
+    var isArmed: Boolean = false
+        private set
 
     fun syncFrom(next: RichStyle) {
         style = next
+        isArmed = false
     }
 
     fun applyPatch(patch: StylePatch) {
         style = style.merge(patch)
+        isArmed = true
     }
 
-    fun clear() {
+    fun clear(arm: Boolean = false) {
         style = RichStyle()
+        isArmed = arm
+    }
+
+    fun disarm() {
+        isArmed = false
     }
 
     fun shouldInsertStyled(spanStyleAtCursor: RichStyle): Boolean =

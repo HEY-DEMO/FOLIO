@@ -240,7 +240,6 @@ data class FolioUiState(
     val appLockError: String? = null,
     val settingsOpen: Boolean = false,
     val settingsCategory: SettingsCategory = SettingsCategory.APPEARANCE,
-    val noteLockDialogOpen: Boolean = false,
     val lockedNoteError: String? = null,
     val lockedDiskPaths: Set<String> = emptySet(),
     val tempUnlockedPaths: Set<String> = emptySet(),
@@ -325,7 +324,10 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 engine.monthlyHeatmap(parsedToday.year, parsedToday.monthValue.toUInt())
             }
             val facets = withContext(Dispatchers.IO) { engine.workspaceFacets() }
-            withContext(Dispatchers.IO) { runCatching { engine.purgeExpiredTrash() } }
+            withContext(Dispatchers.IO) {
+                runCatching { engine.purgeExpiredTrash() }
+                runCatching { engine.purgeExpiredHistory() }
+            }
             val trash = withContext(Dispatchers.IO) { runCatching { engine.listTrash() }.getOrDefault(emptyList()) }
             val dailyCfg = withContext(Dispatchers.IO) {
                 runCatching { engine.dailyJournalReminder() }
@@ -1304,11 +1306,13 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         val stats = engine.textStats(newText, newValue.selection.end.coerceAtLeast(0).toUInt())
         val richBlocks = mapRichBlocks(engine.richDocument(newText))
         var activeStyle = st.activeStyle
-        if (syncTypingFromCursor) {
+        if (syncTypingFromCursor && !activeTyping.isArmed) {
             val offset = (syncTypingRawOffset ?: newValue.selection.start).coerceIn(0, newText.length)
             val snapshot = engine.activeTypingStyleAt(newText, offset.toUInt()).toRichStyle()
             activeTyping.syncFrom(snapshot)
             activeStyle = snapshot
+        } else if (activeTyping.isArmed) {
+            activeStyle = activeTyping.style
         }
         val isJournal = st.journalsActive || st.activeTab == null
         if (isJournal) {
@@ -1356,6 +1360,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         var prepared = next
         if (textChanged && st.rawMode) {
             prepared = applyActiveTypingToRawEdit(oldValue.text, oldValue.selection, next, activeTyping.style)
+            activeTyping.disarm()
+        } else if (!next.selection.collapsed) {
+            activeTyping.disarm()
         }
         updateActiveText(
             newValue = prepared,
@@ -1411,9 +1418,15 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             rawCursorDoc = edit.cursorUtf16.toInt()
             val selectionLength = (newValue.selection.end - newValue.selection.start).coerceAtLeast(0)
             rawSelectionStartDoc = (rawCursorDoc - selectionLength).coerceAtLeast(0)
+            if (rawEdit.inserted.isNotEmpty() && !rawEdit.inserted.contains('\n')) {
+                activeTyping.disarm()
+            }
         } else {
             rawCursorDoc = start + transform.visibleToRaw(newValue.selection.end)
             rawSelectionStartDoc = start + transform.visibleToRaw(newValue.selection.start)
+            if (newValue.selection.start != newValue.selection.end) {
+                activeTyping.disarm()
+            }
         }
         val newBlocks = mapRichBlocks(engine.richDocument(newDoc))
         val target = newBlocks.firstOrNull { !it.isImage && rawCursorDoc >= it.startUtf16 && rawCursorDoc <= it.endUtf16 }
@@ -1447,20 +1460,22 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     fun updateImage(
         block: RichBlockView,
         width: Int?,
+        height: Int? = block.height,
         align: FolioImageAlign,
         xPercent: Int,
         wrap: FolioImageWrap,
     ) {
-        commitImageUpdate(block, width, align, xPercent, wrap, keepDialogOpen = true)
+        commitImageUpdate(block, width, height, align, xPercent, wrap, keepDialogOpen = true)
     }
 
     fun moveImageHorizontally(block: RichBlockView, xPercent: Int) {
-        commitImageUpdate(block, block.width, block.align, xPercent, FolioImageWrap.SQUARE, keepDialogOpen = false)
+        commitImageUpdate(block, block.width, block.height, block.align, xPercent, FolioImageWrap.SQUARE, keepDialogOpen = false)
     }
 
-    fun resizeImage(block: RichBlockView, widthDp: Int) {
-        val clamped = widthDp.coerceAtLeast(120)
-        commitImageUpdate(block, clamped, block.align, block.xPercent, FolioImageWrap.SQUARE, keepDialogOpen = false)
+    fun resizeImage(block: RichBlockView, widthDp: Int, heightDp: Int? = block.height) {
+        val clampedW = widthDp.coerceAtLeast(120)
+        val clampedH = heightDp?.coerceIn(80, 900)
+        commitImageUpdate(block, clampedW, clampedH, block.align, block.xPercent, FolioImageWrap.SQUARE, keepDialogOpen = false)
     }
 
     fun removeImage(block: RichBlockView) {
@@ -1480,6 +1495,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private fun commitImageUpdate(
         block: RichBlockView,
         width: Int?,
+        height: Int?,
         align: FolioImageAlign,
         xPercent: Int,
         wrap: FolioImageWrap,
@@ -1492,6 +1508,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             block.startUtf16.toUInt(),
             block.endUtf16.toUInt(),
             width?.toUInt(),
+            height?.toUInt(),
             align,
             xPercent.coerceIn(0, 100).toUByte(),
             wrap,
@@ -1654,7 +1671,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (st.rawMode) {
             val value = activeDocumentValue(st) ?: return
             if (value.selection.collapsed) {
-                activeTyping.clear()
+                activeTyping.clear(arm = true)
                 _state.update { it.copy(activeStyle = activeTyping.style) }
             } else {
                 val edit = engine.clearInlineStyle(
@@ -1691,7 +1708,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        activeTyping.clear()
+        activeTyping.clear(arm = true)
         _state.update { it.copy(activeStyle = activeTyping.style) }
     }
 
@@ -1895,6 +1912,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun forceCloseTab(tabId: Long) {
+        val closingTab = _state.value.tabs.firstOrNull { it.id == tabId }
         history.remove(tabId)
         val remaining = _state.value.tabs.filterNot { it.id == tabId }
         val nextActive = if (_state.value.activeTabId == tabId) remaining.lastOrNull()?.id else _state.value.activeTabId
@@ -1909,6 +1927,14 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 liveCursor = null,
                 selectedImageStartUtf16 = null,
             )
+        }
+        if (closingTab != null && closingTab.isDirty) {
+            val discardedText = closingTab.value.text
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    runCatching { engine.cleanupDiscardedNoteAssets(discardedText) }
+                }
+            }
         }
     }
 
@@ -2041,6 +2067,9 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         var prepared = next
         if (textChanged && st.rawMode) {
             prepared = applyActiveTypingToRawEdit(oldValue.text, oldValue.selection, next, activeTyping.style)
+            activeTyping.disarm()
+        } else if (!next.selection.collapsed) {
+            activeTyping.disarm()
         }
         updateActiveText(
             newValue = prepared,
@@ -2472,7 +2501,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         if (st.pendingUpdateInstall != null) return
         val blockedDialog = st.settingsOpen ||
             st.pendingModal != null ||
-            st.noteLockDialogOpen ||
             st.propertiesSheetOpen ||
             st.selectedImageStartUtf16 != null
         val hasUnsaved = journalDirty || st.tabs.any { it.isDirty }
@@ -2778,7 +2806,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 appLocked = it.appLockStatus.hasPin,
                 settingsOpen = false,
-                noteLockDialogOpen = false,
                 appLockError = null,
                 tempUnlockedPaths = emptySet(),
             )
@@ -2797,136 +2824,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
 
     fun unlockAppWithBiometrics() {
         _state.update { it.copy(appLocked = false, appLockError = null) }
-    }
-
-    fun openNoteLockDialog() {
-        val st = _state.value
-        val isJournal = st.journalsActive || st.activeTab == null
-        viewModelScope.launch {
-            if (isJournal) {
-                if (st.journalState?.exists != true && st.selectedDateIso.isNotEmpty()) {
-                    val created = runCatching {
-                        withContext(Dispatchers.IO) { engine.createDailyJournal(st.selectedDateIso) }
-                    }.getOrElse { err ->
-                        _state.update { it.copy(toastMessage = err.message ?: "Failed to create journal.") }
-                        return@launch
-                    }
-                    val spans = withContext(Dispatchers.IO) { engine.highlightMarkdown(created.body) }
-                    val stats = withContext(Dispatchers.IO) { engine.textStats(created.body, created.body.length.toUInt()) }
-                    val blocks = withContext(Dispatchers.IO) { mapRichBlocks(engine.richDocument(created.body)) }
-                    journalSavedBody = created.body
-                    journalSavedMood = created.mood
-                    journalDirty = false
-                    _state.update {
-                        it.copy(
-                            journalState = created,
-                            journalValue = TextFieldValue(created.body, TextRange(created.body.length)),
-                            journalSpans = spans,
-                            journalStats = stats,
-                            journalRichBlocks = blocks,
-                        )
-                    }
-                    refreshWeekAndSidebar()
-                }
-            } else {
-                val tab = st.activeTab
-                if (tab != null && tab.path == null) {
-                    val exportText = if (tab.lineEnding == "CRLF") {
-                        tab.value.text.replace("\n", "\r\n")
-                    } else {
-                        tab.value.text
-                    }
-                    val res = runCatching {
-                        withContext(Dispatchers.IO) {
-                            val created = engine.createRegularNote(null, tab.title)
-                            engine.writeNote(created.path, exportText, null, true)
-                        }
-                    }.getOrElse { err ->
-                        _state.update { it.copy(toastMessage = err.message ?: "Failed to save note before locking.") }
-                        return@launch
-                    }
-                    _state.update { cur ->
-                        cur.copy(tabs = cur.tabs.map {
-                            if (it.id == tab.id) {
-                                it.copy(
-                                    path = res.path,
-                                    title = res.title,
-                                    savedText = tab.value.text,
-                                    mtimeMs = res.mtimeMs,
-                                )
-                            } else it
-                        })
-                    }
-                    refreshWeekAndSidebar()
-                }
-            }
-            _state.update { it.copy(noteLockDialogOpen = true, propertiesSheetOpen = false) }
-        }
-    }
-
-    fun closeNoteLockDialog() {
-        _state.update { it.copy(noteLockDialogOpen = false) }
-    }
-
-    fun lockActiveNote(passphrase: String) {
-        val st = _state.value
-        val path = st.activeCanonicalPath ?: run {
-            _state.update { it.copy(noteLockDialogOpen = false, toastMessage = "Save note before encrypting.") }
-            return
-        }
-        val isJournal = st.journalsActive || st.activeTab == null
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    if (isJournal) flushActiveJournalNow(force = true)
-                    else {
-                        val tab = st.activeTab
-                        if (tab != null && tab.isDirty) {
-                            engine.writeNote(path, tab.value.text, tab.mtimeMs, true)
-                        }
-                    }
-                    engine.lockNoteAtPath(path, passphrase)
-                }
-            }.onSuccess {
-                tempUnlockedRaw.remove(path)
-                val nextLocked = _state.value.lockedDiskPaths + path
-                _state.update {
-                    it.copy(
-                        noteLockDialogOpen = false,
-                        lockedDiskPaths = nextLocked,
-                        tempUnlockedPaths = it.tempUnlockedPaths - path,
-                        lockedNoteError = null,
-                        toastMessage = "Note encrypted and locked.",
-                    )
-                }
-                if (isJournal) {
-                    reloadJournalForDate(_state.value.selectedDateIso)
-                } else {
-                    val spans = withContext(Dispatchers.IO) { engine.highlightMarkdown("🔒 Locked note") }
-                    val stats = withContext(Dispatchers.IO) { engine.textStats("🔒 Locked note", 0u) }
-                    val blocks = withContext(Dispatchers.IO) { mapRichBlocks(engine.richDocument("🔒 Locked note")) }
-                    _state.update { cur ->
-                        cur.copy(
-                            tabs = cur.tabs.map { tab ->
-                                if (tab.path?.let { File(it).canonicalPathOrSelf() } == path) {
-                                    tab.copy(
-                                        value = TextFieldValue("🔒 Locked note"),
-                                        savedText = "🔒 Locked note",
-                                        spans = spans,
-                                        stats = stats,
-                                        richBlocks = blocks,
-                                    )
-                                } else tab
-                            },
-                        )
-                    }
-                    refreshWeekAndSidebar()
-                }
-                scheduleDebouncedSync()
-            }.onFailure { err ->
-                _state.update { it.copy(noteLockDialogOpen = false, toastMessage = err.message ?: "Encryption failed") }
-            }
-        }
     }
 
     fun unlockActiveNote(passphrase: String, permanent: Boolean) {
@@ -2988,41 +2885,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }.onFailure {
                 _state.update { it.copy(lockedNoteError = "Incorrect passphrase") }
-            }
-        }
-    }
-
-    fun relockActiveTempNote() {
-        val st = _state.value
-        val path = st.activeCanonicalPath ?: return
-        val isJournal = st.journalsActive || st.activeTab == null
-        tempUnlockedRaw.remove(path)
-        _state.update {
-            it.copy(
-                propertiesSheetOpen = false,
-                tempUnlockedPaths = it.tempUnlockedPaths - path,
-                lockedNoteError = null,
-                toastMessage = "Locked note view again.",
-            )
-        }
-        viewModelScope.launch {
-            if (isJournal) {
-                reloadJournalForDate(_state.value.selectedDateIso)
-            } else {
-                _state.update { cur ->
-                    cur.copy(
-                        tabs = cur.tabs.map { tab ->
-                            if (tab.path?.let { File(it).canonicalPathOrSelf() } == path) {
-                                tab.copy(
-                                    value = TextFieldValue("🔒 Locked note"),
-                                    savedText = "🔒 Locked note",
-                                    spans = emptyList(),
-                                    richBlocks = emptyList(),
-                                )
-                            } else tab
-                        },
-                    )
-                }
             }
         }
     }
