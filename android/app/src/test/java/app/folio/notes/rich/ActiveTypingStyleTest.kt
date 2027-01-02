@@ -80,12 +80,28 @@ class ActiveTypingStyleTest {
     }
 
     @Test
+    fun applyPatchArmsTypingAcrossCursorMoveUntilDisarmed() {
+        val active = ActiveTypingStyle()
+        assertFalse(active.isArmed)
+
+        active.applyPatch(StylePatch(fontFamily = "Georgia", color = "#ef4444"))
+        assertTrue(active.isArmed)
+
+        active.disarm()
+        assertFalse(active.isArmed)
+
+        active.syncFrom(RichStyle())
+        assertFalse(active.isArmed)
+    }
+
+    @Test
     fun pendingToolbarOverrideSurvivesUnstyledCursorTapsAndNewlines() {
         val active = ActiveTypingStyle()
         active.applyPatch(StylePatch(fontFamily = "Georgia", fontSize = 20f))
         assertTrue(active.hasExplicitOverride)
 
         // Tapping unstyled text or blank lines keeps the user's chosen toolbar style.
+        active.disarm()
         active.syncOnCursorMove(RichStyle())
         assertEquals("Georgia", active.style.fontFamily)
         assertEquals(20f, active.style.fontSize)

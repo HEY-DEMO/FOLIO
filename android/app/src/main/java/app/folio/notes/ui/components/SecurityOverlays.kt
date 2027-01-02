@@ -4,6 +4,8 @@ import android.content.Context
 import android.hardware.biometrics.BiometricPrompt
 import android.os.Build
 import android.os.CancellationSignal
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -11,10 +13,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -109,6 +114,14 @@ fun AppLockOverlay(
     var pin by remember { mutableStateOf("") }
     var bioError by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
+    val shakeOffset = remember { Animatable(0f) }
+    LaunchedEffect(errorMessage, bioError) {
+        if ((errorMessage ?: bioError) != null) {
+            listOf(-14f, 14f, -10f, 10f, -5f, 5f, 0f).forEach { target ->
+                shakeOffset.animateTo(target, animationSpec = tween(durationMillis = 45))
+            }
+        }
+    }
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -145,9 +158,11 @@ fun AppLockOverlay(
             )
 
             Surface(
-                modifier = Modifier.fillMaxWidth(0.78f),
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .offset(x = shakeOffset.value.dp),
                 shape = RoundedCornerShape(12.dp),
-                color = palette.bgChrome,
+                color = palette.bgCard,
                 border = BorderStroke(1.dp, if ((errorMessage ?: bioError) != null) palette.statusError else palette.accentPrimary),
             ) {
                 Text(
@@ -277,198 +292,119 @@ private fun KeypadButton(
 }
 
 @Composable
-fun AppLockSettingsDialog(
+fun AppLockSettingsBody(
     palette: FolioPalette,
     status: FolioAppLockStatus,
     onSavePin: (pin: String, idleMinutes: UInt, allowBio: Boolean) -> Unit,
     onUpdateSettings: (enabled: Boolean, idleMinutes: UInt, allowBio: Boolean) -> Unit,
     onLockNow: () -> Unit,
     onClearPin: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
     var pinInput by remember { mutableStateOf("") }
     var idleMinutes by remember(status.idleLockMinutes) { mutableStateOf(status.idleLockMinutes) }
     var allowBio by remember(status.allowBiometric) { mutableStateOf(status.allowBiometric) }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.bgChrome,
-        title = { Text("App Lock Security", color = palette.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    text = "Protect FOLIO with a salted PIN and biometric prompt.",
-                    color = palette.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(
+            text = "Protect FOLIO with a salted PIN and biometric prompt.",
+            color = palette.textSecondary,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        if (status.hasPin) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Require PIN on Launch", color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = status.enabled,
+                    onCheckedChange = { onUpdateSettings(it, idleMinutes, allowBio) },
                 )
-                if (status.hasPin) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Require PIN on Launch", color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = status.enabled,
-                            onCheckedChange = { onUpdateSettings(it, idleMinutes, allowBio) },
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("Allow Biometric Unlock", color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium)
-                        Switch(
-                            checked = allowBio,
-                            onCheckedChange = {
-                                allowBio = it
-                                onUpdateSettings(status.enabled, idleMinutes, it)
-                            },
-                        )
-                    }
-                }
-                Text("Idle Auto-Lock", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1u to "1m", 5u to "5m", 15u to "15m", 0u to "Off").forEach { (mins, lbl) ->
-                        FilterChip(
-                            selected = idleMinutes == mins,
-                            onClick = {
-                                idleMinutes = mins
-                                if (status.hasPin) {
-                                    onUpdateSettings(status.enabled, mins, allowBio)
-                                }
-                            },
-                            label = { Text(lbl) },
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = pinInput,
-                    onValueChange = {
-                        pinInput = it
-                        localError = null
-                    },
-                    label = { Text(if (status.hasPin) "Change PIN (4+ chars)" else "Set PIN (4+ chars)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.accentPrimary,
-                        unfocusedBorderColor = palette.borderHairline,
-                        focusedTextColor = palette.textPrimary,
-                        unfocusedTextColor = palette.textPrimary,
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (localError != null) {
-                    Text(localError!!, color = palette.statusError, style = MaterialTheme.typography.labelSmall)
-                }
-                if (status.hasPin) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        TextButton(onClick = onLockNow) {
-                            Text("Lock Now", color = palette.accentPrimary)
-                        }
-                        TextButton(onClick = onClearPin) {
-                            Text("Remove PIN", color = palette.statusError)
-                        }
-                    }
-                }
             }
-        },
-        confirmButton = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Allow Biometric Unlock", color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium)
+                Switch(
+                    checked = allowBio,
+                    onCheckedChange = {
+                        allowBio = it
+                        onUpdateSettings(status.enabled, idleMinutes, it)
+                    },
+                )
+            }
+        }
+        Text("Idle Auto-Lock", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(1u to "1m", 5u to "5m", 15u to "15m", 0u to "Off").forEach { (mins, lbl) ->
+                FilterChip(
+                    selected = idleMinutes == mins,
+                    onClick = {
+                        idleMinutes = mins
+                        if (status.hasPin) {
+                            onUpdateSettings(status.enabled, mins, allowBio)
+                        }
+                    },
+                    label = { Text(lbl) },
+                )
+            }
+        }
+        OutlinedTextField(
+            value = pinInput,
+            onValueChange = {
+                pinInput = it
+                localError = null
+            },
+            label = { Text(if (status.hasPin) "Change PIN (4+ chars)" else "Set PIN (4+ chars)") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = palette.accentPrimary,
+                unfocusedBorderColor = palette.borderHairline,
+                focusedTextColor = palette.textPrimary,
+                unfocusedTextColor = palette.textPrimary,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (localError != null) {
+            Text(localError!!, color = palette.statusError, style = MaterialTheme.typography.labelSmall)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (status.hasPin) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = onLockNow) {
+                        Text("Lock Now", color = palette.accentPrimary)
+                    }
+                    TextButton(onClick = onClearPin) {
+                        Text("Remove PIN", color = palette.statusError)
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.width(1.dp))
+            }
             Button(
                 onClick = {
                     if (pinInput.length < 4) {
                         localError = "Enter at least 4 characters."
                     } else {
                         onSavePin(pinInput, idleMinutes, allowBio)
+                        pinInput = ""
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = palette.accentPrimary),
             ) {
                 Text("Save PIN", color = if (palette.isDark) Color(0xFF0A111F) else Color.White)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textSecondary)
-            }
-        },
-    )
-}
-
-@Composable
-fun NoteLockDialog(
-    palette: FolioPalette,
-    onEncrypt: (String) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    var pass by remember { mutableStateOf("") }
-    var confirm by remember { mutableStateOf("") }
-    var err by remember { mutableStateOf<String?>(null) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.bgChrome,
-        title = { Text("Encrypt & Lock Note", color = palette.textPrimary) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Encrypts the note body with XChaCha20-Poly1305 before saving to disk and syncing to GitHub.",
-                    color = palette.textSecondary,
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    value = pass,
-                    onValueChange = {
-                        pass = it
-                        err = null
-                    },
-                    label = { Text("Passphrase (4+ chars)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = confirm,
-                    onValueChange = {
-                        confirm = it
-                        err = null
-                    },
-                    label = { Text("Confirm passphrase") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (err != null) {
-                    Text(err!!, color = palette.statusError, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    when {
-                        pass.length < 4 -> err = "Passphrase must be at least 4 characters."
-                        pass != confirm -> err = "Passphrases do not match."
-                        else -> onEncrypt(pass)
-                    }
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accentPrimary),
-            ) {
-                Text("Encrypt", color = if (palette.isDark) Color(0xFF0A111F) else Color.White)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = palette.textSecondary)
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable

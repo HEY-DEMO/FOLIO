@@ -1,5 +1,6 @@
 package app.folio.notes.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -41,9 +42,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
@@ -54,7 +57,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.notes.rich.LiveCursorState
 import app.folio.notes.rich.RichBlockView
+import app.folio.notes.ui.theme.FolioMotion
 import app.folio.notes.ui.theme.FolioPalette
+import app.folio.notes.ui.theme.FolioShapes
 import uniffi.folio_ffi.FolioFavoriteCategory
 import uniffi.folio_ffi.FolioHighlightSpan
 import uniffi.folio_ffi.FolioJournalState
@@ -98,7 +103,7 @@ fun JournalPane(
     onLiveBlockValueChange: (RichBlockView, TextFieldValue) -> Unit,
     onImageClick: (RichBlockView) -> Unit,
     onImageDragX: (RichBlockView, Int) -> Unit,
-    onImageResize: (RichBlockView, Int) -> Unit,
+    onImageResize: (RichBlockView, Int, Int?) -> Unit,
     onImageRemove: (RichBlockView) -> Unit,
     resolveAssetPath: (String) -> String?,
     liveEnhancements: FolioLiveEnhancements = FolioLiveEnhancements(emptyList(), emptyList()),
@@ -302,22 +307,32 @@ fun JournalPane(
                 )
             }
 
-            // Dedicated Material Mood Card (top-level metadata, synced via YAML frontmatter)
+            // Dedicated Material Expressive Mood Card (top-level metadata, synced via YAML frontmatter)
+            val activeMoodLabel = journalState?.mood?.let { score ->
+                when (score.toInt()) {
+                    1 -> "Rough"
+                    2 -> "Low"
+                    3 -> "Okay"
+                    4 -> "Good"
+                    5 -> "Great"
+                    else -> null
+                }
+            }
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = palette.bgChrome,
-                border = BorderStroke(1.dp, palette.borderHairline),
+                shape = FolioShapes.FeedCardShape,
+                color = palette.bgCard,
+                border = BorderStroke(1.dp, palette.borderSubtle),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "Mood",
+                        text = if (activeMoodLabel != null) "Mood · $activeMoodLabel" else "Mood",
                         style = MaterialTheme.typography.labelLarge,
                         color = palette.textSecondary,
                     )
@@ -327,12 +342,18 @@ fun JournalPane(
                     ) {
                         MOOD_EMOJIS.forEach { (score, emoji) ->
                             val active = journalState?.mood == score
+                            val scale by animateFloatAsState(
+                                targetValue = if (active) 1.15f else 1.0f,
+                                animationSpec = FolioMotion.fastSpatial(),
+                                label = "mood-scale",
+                            )
                             Box(
                                 modifier = Modifier
                                     .size(40.dp)
+                                    .scale(scale)
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(
-                                        if (active) palette.accentPrimary.copy(alpha = 0.18f) else Color.Transparent,
+                                        if (active) palette.moodTint(score) else Color.Transparent,
                                     )
                                     .then(
                                         if (active) {
@@ -356,7 +377,7 @@ fun JournalPane(
             }
         }
 
-        // Empty-state dashed Material card OR Markdown editor
+        // Empty-state Material card OR Markdown editor
         if (journalState?.exists != true) {
             Box(
                 modifier = Modifier
@@ -369,15 +390,15 @@ fun JournalPane(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(230.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(palette.bgChrome.copy(alpha = 0.45f)),
+                        .clip(FolioShapes.FeedCardShape)
+                        .background(palette.bgCard.copy(alpha = 0.72f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val strokeColor = palette.borderHairline
+                    val strokeColor = palette.borderSubtle
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawRoundRect(
                             color = strokeColor,
-                            cornerRadius = CornerRadius(20.dp.toPx()),
+                            cornerRadius = CornerRadius(FolioShapes.FeedCardRadius.toPx()),
                             style = Stroke(
                                 width = 1.5.dp.toPx(),
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 12f), 0f),
@@ -393,7 +414,7 @@ fun JournalPane(
                             modifier = Modifier
                                 .size(52.dp)
                                 .clip(CircleShape)
-                                .background(palette.bgTabActive),
+                                .background(palette.accentSoft),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
@@ -410,10 +431,10 @@ fun JournalPane(
                         )
                         Button(
                             onClick = onCreateJournal,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = FolioShapes.CardShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.accentPrimary,
-                                contentColor = if (palette.isDark) Color(0xFF0A111F) else Color.White,
+                                contentColor = palette.accentOnPrimary,
                             ),
                             contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
                         ) {
@@ -462,7 +483,8 @@ fun JournalPane(
         val allCategoryNames = (listOf("Default") + favoriteCategories.map { it.name }).distinct()
         ModalBottomSheet(
             onDismissRequest = onToggleFavPicker,
-            containerColor = palette.bgChrome,
+            shape = FolioShapes.SheetShape,
+            containerColor = palette.bgElevated,
             contentColor = palette.textPrimary,
         ) {
             Column(

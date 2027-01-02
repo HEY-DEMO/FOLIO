@@ -1,10 +1,13 @@
 package app.folio.notes
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -12,6 +15,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +29,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -43,45 +55,57 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.folio.notes.sync.FolioReminderWorker
 import app.folio.notes.ui.FolioViewModel
 import app.folio.notes.ui.PendingModalUi
 import app.folio.notes.ui.components.AppLockOverlay
-import app.folio.notes.ui.components.AppLockSettingsDialog
 import app.folio.notes.ui.components.JournalPane
 import app.folio.notes.ui.components.LiveMarkdownEditor
 import app.folio.notes.ui.components.LockedNoteUnlockCard
 import app.folio.notes.ui.components.MarkdownEditorPane
 import app.folio.notes.ui.components.MemoryGalleryScreen
+import app.folio.notes.ui.components.galleryShareMimeType
 import app.folio.notes.ui.components.MemoryImageSettingsDialog
-import app.folio.notes.ui.components.MoodInsightsDialog
+import app.folio.notes.ui.components.MoodInsightsScreen
 import app.folio.notes.ui.components.NoteListScreen
-import app.folio.notes.ui.components.NoteLockDialog
 import app.folio.notes.ui.components.NotePropertiesSheet
 import app.folio.notes.ui.components.PendingConfirmDialog
 import app.folio.notes.ui.components.RichFormatToolbar
+import app.folio.notes.ui.components.SettingsCategory
+import app.folio.notes.ui.components.SettingsModalSheet
 import app.folio.notes.ui.components.SidebarDrawerContent
-import app.folio.notes.ui.components.StatusBar
-import app.folio.notes.ui.components.SyncModalDialog
 import app.folio.notes.ui.components.ToastBanner
 import app.folio.notes.ui.components.TopTabBar
+import app.folio.notes.ui.navigation.FolioBottomNavBar
+import app.folio.notes.ui.navigation.FolioNavigationRail
+import app.folio.notes.ui.navigation.OpenTabsBottomSheet
+import app.folio.notes.ui.navigation.PrimaryDestination
+import app.folio.notes.ui.navigation.resolveDestination
+import app.folio.notes.ui.navigation.shouldShowBottomNav
 import app.folio.notes.ui.relativeDisplayPath
 import app.folio.notes.ui.theme.FolioMaterialTheme
 import app.folio.notes.ui.theme.FolioPalette
+import uniffi.folio_ffi.FolioMemoryGalleryItem
+import uniffi.folio_ffi.FolioNoteListScope
 import kotlinx.coroutines.launch
 import uniffi.folio_ffi.FolioTextStats
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     private var reminderRouteSignal by mutableStateOf<Pair<String?, String?>?>(null)
@@ -181,6 +205,86 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
     val palette = if (state.darkMode) FolioPalette.dark() else FolioPalette.light()
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    var tabsSheetOpen by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { }
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && ctx.packageManager.canRequestPackageInstalls()) {
+            viewModel.retryPendingUpdateInstall()
+        } else {
+            viewModel.onUpdateInstallLaunchFailed("Allow installs from FOLIO, then check for updates again.")
+        }
+    }
+    LaunchedEffect(state.pendingUpdateInstall, state.appLocked) {
+        val pending = state.pendingUpdateInstall ?: return@LaunchedEffect
+        if (state.appLocked) return@LaunchedEffect
+        val apkFile = File(pending.apkPath)
+        if (!apkFile.isFile) {
+            viewModel.onUpdateInstallLaunchFailed("The downloaded update file is missing.")
+            return@LaunchedEffect
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !ctx.packageManager.canRequestPackageInstalls()) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${ctx.packageName}"),
+            )
+            runCatching { installPermissionLauncher.launch(intent) }.onFailure { err ->
+                viewModel.onUpdateInstallLaunchFailed(err.message ?: "Could not open install permission settings.")
+            }
+            return@LaunchedEffect
+        }
+        runCatching {
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", apkFile)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ctx.startActivity(intent)
+        }.onSuccess {
+            viewModel.onUpdateInstallLaunched()
+        }.onFailure { err ->
+            viewModel.onUpdateInstallLaunchFailed(err.message ?: "Could not open the Android installer.")
+        }
+    }
+    val configuration = LocalConfiguration.current
+    val isTabletRail = configuration.screenWidthDp >= 600
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    val activeDestination = resolveDestination(
+        journalsActive = state.journalsActive,
+        listViewOpen = state.listViewOpen,
+        galleryOpen = state.galleryOpen,
+        insightsOpen = state.insightsOpen,
+    )
+    val selectPrimaryDestination: (PrimaryDestination) -> Unit = { dest ->
+        when (dest) {
+            PrimaryDestination.JOURNALS -> {
+                viewModel.closeMemoryGallery()
+                viewModel.closeMoodInsights()
+                viewModel.toggleListView(false)
+                viewModel.openJournalsView()
+            }
+            PrimaryDestination.NOTES -> {
+                viewModel.closeMemoryGallery()
+                viewModel.closeMoodInsights()
+                viewModel.setListScope(FolioNoteListScope.AllNotes)
+                viewModel.toggleListView(true)
+            }
+            PrimaryDestination.MEMORIES -> {
+                viewModel.closeMoodInsights()
+                viewModel.toggleListView(false)
+                viewModel.openMemoryGallery()
+            }
+            PrimaryDestination.INSIGHTS -> {
+                viewModel.closeMemoryGallery()
+                viewModel.toggleListView(false)
+                viewModel.openMoodInsights()
+            }
+        }
+    }
 
     val openSafLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -218,9 +322,37 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
         if (uri != null) viewModel.insertMemoryImage(uri)
     }
 
-    BackHandler(enabled = drawerState.isOpen || state.listViewOpen || state.canGoBack || !state.journalsActive) {
+    var pendingGallerySaveItem by remember { mutableStateOf<FolioMemoryGalleryItem?>(null) }
+    val saveGalleryImageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/*"),
+    ) { uri: Uri? ->
+        val srcPath = pendingGallerySaveItem?.imagePath
+        pendingGallerySaveItem = null
+        if (uri != null && srcPath != null) {
+            val saved = runCatching {
+                val src = java.io.File(srcPath)
+                ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { input -> input.copyTo(out) }
+                }
+            }.isSuccess
+            android.widget.Toast.makeText(
+                ctx,
+                if (saved) "Saved image to device." else "Could not save image.",
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    BackHandler(
+        enabled = drawerState.isOpen ||
+            activeDestination != PrimaryDestination.JOURNALS ||
+            state.canGoBack ||
+            !state.journalsActive,
+    ) {
         when {
             drawerState.isOpen -> scope.launch { drawerState.close() }
+            state.insightsOpen -> viewModel.closeMoodInsights()
+            state.galleryOpen -> viewModel.closeMemoryGallery()
             state.listViewOpen -> viewModel.toggleListView(false)
             viewModel.goBack() -> Unit
             !state.journalsActive -> viewModel.openJournalsView()
@@ -237,7 +369,6 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                     facets = state.facets,
                     trashCount = state.trashItems.size,
                     trashActive = state.listViewOpen && state.listTrashMode,
-                    appLockEnabled = state.appLockStatus.enabled,
                     syncFolderPath = state.syncFolderPath,
                     githubUsername = state.githubUsername,
                     syncStatus = state.syncStatus,
@@ -254,44 +385,30 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                     onBack = { viewModel.goBack() },
                     onForward = { viewModel.goForward() },
                     onSearchChange = { viewModel.updateSearchQuery(it) },
-                    onOpenSyncModal = {
+                    onOpenSettings = {
                         scope.launch { drawerState.close() }
-                        viewModel.openSyncModal()
-                    },
-                    onOpenJournals = {
-                        scope.launch { drawerState.close() }
-                        viewModel.toggleListView(false)
-                        viewModel.openJournalsView()
+                        viewModel.openSettings(SettingsCategory.SYNC_BACKUP)
                     },
                     onSelectListScope = { listScope ->
                         scope.launch { drawerState.close() }
+                        viewModel.closeMemoryGallery()
+                        viewModel.closeMoodInsights()
                         viewModel.setListScope(listScope)
                         viewModel.toggleListView(true)
                     },
                     onOpenTrash = {
                         scope.launch { drawerState.close() }
+                        viewModel.closeMemoryGallery()
+                        viewModel.closeMoodInsights()
                         viewModel.openTrashList()
-                    },
-                    onOpenInsights = {
-                        scope.launch { drawerState.close() }
-                        viewModel.openMoodInsights()
-                    },
-                    onOpenMemories = {
-                        scope.launch { drawerState.close() }
-                        viewModel.openMemoryGallery()
-                    },
-                    onExportWorkspaceZip = {
-                        scope.launch { drawerState.close() }
-                        exportZipWorkspaceLauncher.launch("folio-backup-${java.time.LocalDate.now()}.zip")
-                    },
-                    onOpenAppLock = {
-                        scope.launch { drawerState.close() }
-                        viewModel.openAppLockDialog()
                     },
                     onToggleFavorites = { viewModel.toggleFavoritesSection() },
                     onToggleFolders = { viewModel.toggleFoldersSection() },
                     onOpenNote = { path ->
                         scope.launch { drawerState.close() }
+                        viewModel.closeMemoryGallery()
+                        viewModel.closeMoodInsights()
+                        viewModel.toggleListView(false)
                         viewModel.openNotePath(path)
                     },
                     onToggleFavoriteInCat = { cat, path -> viewModel.toggleNoteFavorite(cat, path) },
@@ -320,7 +437,7 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                     }
                 },
             ) { innerPadding ->
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(palette.bgChrome)
@@ -329,42 +446,78 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                         .navigationBarsPadding()
                         .imePadding(),
                 ) {
-                    TopTabBar(
-                        palette = palette,
-                        tabs = state.tabs,
-                        activeTabId = state.activeTabId,
-                        journalsActive = state.journalsActive,
-                        syncStatus = state.syncStatus,
-                        onToggleSidebar = {
-                            scope.launch {
-                                if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                    if (isTabletRail && !state.appLocked) {
+                        FolioNavigationRail(
+                            palette = palette,
+                            currentDestination = activeDestination,
+                            onSelectDestination = selectPrimaryDestination,
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .background(palette.bgCanvas),
+                    ) {
+                        val wordCount = if (!state.journalsActive && activeTab != null) {
+                            activeTab.stats.words.toInt()
+                        } else {
+                            state.journalStats.words.toInt()
+                        }
+                        val destTitle = when (activeDestination) {
+                            PrimaryDestination.NOTES -> "Notes"
+                            PrimaryDestination.MEMORIES -> "Memories"
+                            PrimaryDestination.INSIGHTS -> "Insights"
+                            PrimaryDestination.JOURNALS -> if (state.journalsActive || activeTab == null) {
+                                "Daily Journal"
+                            } else {
+                                activeTab.title
                             }
-                        },
-                        onToggleListView = { viewModel.toggleListView() },
-                        onOpenProperties = { viewModel.togglePropertiesSheet(true) },
-                        onOpenJournals = {
-                            viewModel.toggleListView(false)
-                            viewModel.openJournalsView()
-                        },
-                        onSelectTab = {
-                            viewModel.toggleListView(false)
-                            viewModel.selectTab(it)
-                        },
-                        onCloseTab = { viewModel.requestCloseTab(it) },
-                        onNewNote = {
-                            viewModel.toggleListView(false)
-                            viewModel.newScratchNote()
-                        },
-                        onOpenSyncModal = { viewModel.openSyncModal() },
-                        onToggleTheme = { viewModel.toggleTheme() },
-                        onOpenExternalSaf = { openSafLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
-                        onSaveActive = { viewModel.saveActiveTab() },
-                        onExportSaf = {
-                            val suggested = state.activeTab?.title ?: "journal-${state.selectedDateIso}.md"
-                            exportSafLauncher.launch(suggested)
-                        },
-                        onSyncNow = { viewModel.triggerSyncNow() },
-                    )
+                        }
+                        val subtitle = when (activeDestination) {
+                            PrimaryDestination.NOTES -> "${state.noteCards.size} notes"
+                            PrimaryDestination.MEMORIES -> "${state.galleryItems.size} photos"
+                            PrimaryDestination.INSIGHTS -> "Mood analytics"
+                            PrimaryDestination.JOURNALS -> if (state.journalsActive || activeTab == null) {
+                                "${state.selectedDateIso} · $wordCount words"
+                            } else {
+                                val dirtyLabel = if (activeTab.isDirty) " · Unsaved" else ""
+                                "$wordCount words$dirtyLabel"
+                            }
+                        }
+
+                        TopTabBar(
+                            palette = palette,
+                            destinationTitle = destTitle,
+                            subtitle = subtitle,
+                            tabs = state.tabs,
+                            activeTabId = state.activeTabId,
+                            journalsActive = state.journalsActive,
+                            onToggleSidebar = {
+                                scope.launch {
+                                    if (drawerState.isOpen) drawerState.close() else drawerState.open()
+                                }
+                            },
+                            onOpenTabsSheet = { tabsSheetOpen = true },
+                            onOpenProperties = { viewModel.togglePropertiesSheet(true) },
+                            onOpenJournals = {
+                                selectPrimaryDestination(PrimaryDestination.JOURNALS)
+                            },
+                            onNewNote = {
+                                viewModel.closeMemoryGallery()
+                                viewModel.closeMoodInsights()
+                                viewModel.toggleListView(false)
+                                viewModel.newScratchNote()
+                            },
+                            onOpenSettings = { viewModel.openSettings(SettingsCategory.APPEARANCE) },
+                            onOpenExternalSaf = { openSafLauncher.launch(arrayOf("text/markdown", "text/plain", "*/*")) },
+                            onSaveActive = { viewModel.saveActiveTab() },
+                            onExportSaf = {
+                                val suggested = state.activeTab?.title ?: "journal-${state.selectedDateIso}.md"
+                                exportSafLauncher.launch(suggested)
+                            },
+                        )
 
                     state.toastMessage?.let { msg ->
                         ToastBanner(message = msg, palette = palette, onDismiss = { viewModel.dismissToast() })
@@ -408,185 +561,234 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                         }
                     }
 
-                    val editorVisible = if (state.listViewOpen || state.galleryOpen || state.showLockedNoteCard) {
+                    val editorVisible = if (
+                        activeDestination != PrimaryDestination.JOURNALS || state.showLockedNoteCard
+                    ) {
                         false
                     } else if (state.journalsActive || activeTab == null) {
                         state.journalState?.exists == true
                     } else {
                         true
                     }
-                    if (editorVisible) {
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        AnimatedContent(
+                            targetState = activeDestination,
+                            transitionSpec = { fadeIn() togetherWith fadeOut() },
+                            label = "destination-transition",
+                        ) { destination ->
+                            when (destination) {
+                                PrimaryDestination.MEMORIES -> {
+                                    MemoryGalleryScreen(
+                                        palette = palette,
+                                        items = state.galleryItems,
+                                        filter = state.galleryFilter,
+                                        lightboxIndex = state.lightboxIndex,
+                                        onBack = { viewModel.closeMemoryGallery() },
+                                        onFilterChange = { viewModel.updateGalleryFilter(it) },
+                                        onOpenLightbox = { viewModel.openLightbox(it) },
+                                        onCloseLightbox = { viewModel.closeLightbox() },
+                                        onStepLightbox = { viewModel.stepLightbox(it) },
+                                        onOpenParent = { viewModel.openGalleryParent(it) },
+                                        onShareImage = { item -> shareGalleryImage(ctx, item) },
+                                        onSaveImage = { item ->
+                                            pendingGallerySaveItem = item
+                                            saveGalleryImageLauncher.launch(java.io.File(item.imagePath).name)
+                                        },
+                                    )
+                                }
+                                PrimaryDestination.INSIGHTS -> {
+                                    val ins = state.moodInsights
+                                    if (ins != null) {
+                                        MoodInsightsScreen(
+                                            palette = palette,
+                                            windowDays = state.insightsWindowDays,
+                                            insights = ins,
+                                            onSelectWindow = { viewModel.openMoodInsights(it) },
+                                            onOpenNoteRel = { viewModel.openNoteFromInsightRel(it) },
+                                        )
+                                    }
+                                }
+                                PrimaryDestination.NOTES -> {
+                                    NoteListScreen(
+                                        palette = palette,
+                                        scope = state.listScope,
+                                        trashMode = state.listTrashMode,
+                                        trashItems = state.trashItems,
+                                        sort = state.listSort,
+                                        searchQuery = state.listSearchQuery,
+                                        cards = state.noteCards,
+                                        heatmap = state.heatmap,
+                                        selectedDateIso = state.selectedDateIso,
+                                        pendingSwipeUndo = state.pendingSwipeUndo,
+                                        onBackToEditor = { viewModel.toggleListView(false) },
+                                        onNewNote = {
+                                            viewModel.toggleListView(false)
+                                            viewModel.newScratchNote()
+                                        },
+                                        onSelectScope = { viewModel.setListScope(it) },
+                                        onCycleSort = { viewModel.cycleListSort() },
+                                        onSearchChange = { viewModel.updateListSearch(it) },
+                                        onPrevMonth = { viewModel.shiftHeatmapMonth(-1) },
+                                        onNextMonth = { viewModel.shiftHeatmapMonth(1) },
+                                        onSelectHeatmapDate = { viewModel.openHeatmapDate(it) },
+                                        onOpenCard = { viewModel.openCardFromList(it) },
+                                        onArchiveCard = { viewModel.archiveCardFromList(it) },
+                                        onTrashCard = { viewModel.trashCardFromList(it) },
+                                        onUndoSwipe = { viewModel.undoPendingSwipe() },
+                                        onDismissSwipeUndo = { viewModel.dismissSwipeUndo() },
+                                        onRestoreTrash = { viewModel.restoreTrashItem(it) },
+                                        onDeleteTrashForever = { viewModel.deleteTrashForever(it) },
+                                        onEmptyTrash = { viewModel.emptyTrash() },
+                                    )
+                                }
+                                PrimaryDestination.JOURNALS -> {
+                                    if (state.showLockedNoteCard) {
+                                        val lockedTitle = if (state.journalsActive || activeTab == null) {
+                                            state.journalState?.heading ?: "Locked Journal"
+                                        } else {
+                                            activeTab.title
+                                        }
+                                        LockedNoteUnlockCard(
+                                            palette = palette,
+                                            title = lockedTitle,
+                                            errorMessage = state.lockedNoteError,
+                                            onUnlockTemp = { viewModel.unlockActiveNote(it, permanent = false) },
+                                            onDecryptPermanent = { viewModel.unlockActiveNote(it, permanent = true) },
+                                        )
+                                    } else if (state.journalsActive || activeTab == null) {
+                                        JournalPane(
+                                            palette = palette,
+                                            selectedDateIso = state.selectedDateIso,
+                                            weekDays = state.weekDays,
+                                            journalState = state.journalState,
+                                            journalValue = state.journalValue,
+                                            journalSpans = state.journalSpans,
+                                            rawMode = state.rawMode,
+                                            journalRichBlocks = state.journalRichBlocks,
+                                            liveCursor = state.liveCursor,
+                                            defaultFontSize = state.editorFontSize,
+                                            defaultFontFamily = state.editorFontFamily,
+                                            favoriteCategories = state.sidebar.favoriteCategories,
+                                            favPickerOpen = state.favPickerOpen,
+                                            onPrevWeek = { viewModel.shiftWeek(-1) },
+                                            onNextWeek = { viewModel.shiftWeek(1) },
+                                            onSelectDate = { viewModel.selectJournalDate(it) },
+                                            onJumpToday = { viewModel.jumpToToday() },
+                                            onCreateJournal = { viewModel.createDailyJournal() },
+                                            onSelectMood = { viewModel.selectJournalMood(it) },
+                                            onToggleFavoriteDefault = { viewModel.toggleJournalFavorite(null) },
+                                            onToggleFavPicker = { viewModel.toggleFavPicker() },
+                                            onToggleFavoriteCategory = { viewModel.toggleJournalFavorite(it) },
+                                            onJournalTextChange = { viewModel.onJournalTextChanged(it) },
+                                            onLiveBlockValueChange = { block, value -> viewModel.onLiveBlockValueChange(block, value) },
+                                            onImageClick = { viewModel.onImageClick(it) },
+                                            onImageDragX = { block, x -> viewModel.moveImageHorizontally(block, x) },
+                                            onImageResize = { block, w, h -> viewModel.resizeImage(block, w, h) },
+                                            onImageRemove = { block -> viewModel.removeImage(block) },
+                                            resolveAssetPath = { src ->
+                                                viewModel.resolveAssetPath(
+                                                    src,
+                                                    state.journalState?.filePath?.takeIf { state.journalState?.exists == true },
+                                                )
+                                            },
+                                            liveEnhancements = viewModel.enhancementsFor(state.journalValue.text),
+                                            onToggleChecklist = { viewModel.toggleChecklistAt(it) },
+                                        )
+                                    } else if (state.rawMode) {
+                                        MarkdownEditorPane(
+                                            palette = palette,
+                                            value = activeTab.value,
+                                            spans = activeTab.spans,
+                                            placeholder = "Write Markdown…",
+                                            onValueChange = { viewModel.onActiveTabTextChanged(it) },
+                                        )
+                                    } else {
+                                        LiveMarkdownEditor(
+                                            palette = palette,
+                                            rawText = activeTab.value.text,
+                                            blocks = activeTab.richBlocks,
+                                            liveCursor = state.liveCursor,
+                                            defaultFontSize = state.editorFontSize,
+                                            defaultFontFamily = state.editorFontFamily,
+                                            notePath = activeTab.path,
+                                            placeholder = "Write Markdown…",
+                                            modifier = Modifier.fillMaxSize(),
+                                            onBlockValueChange = { block, value -> viewModel.onLiveBlockValueChange(block, value) },
+                                            onImageClick = { viewModel.onImageClick(it) },
+                                            onImageDragX = { block, x -> viewModel.moveImageHorizontally(block, x) },
+                                            onImageResize = { block, w, h -> viewModel.resizeImage(block, w, h) },
+                                            onImageRemove = { block -> viewModel.removeImage(block) },
+                                            resolveAssetPath = { src -> viewModel.resolveAssetPath(src, activeTab.path) },
+                                            enhancements = viewModel.enhancementsFor(activeTab.value.text),
+                                            onToggleChecklist = { viewModel.toggleChecklistAt(it) },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = editorVisible,
+                        enter = slideInVertically { it / 2 } + fadeIn(),
+                        exit = slideOutVertically { it / 2 } + fadeOut(),
+                    ) {
                         RichFormatToolbar(
                             palette = palette,
                             activeStyle = state.activeStyle,
                             rawMode = state.rawMode,
                             defaultFontFamily = state.editorFontFamily,
                             defaultFontSize = state.editorFontSize,
-                            defaultTextColor = state.editorTextColor,
-                            defaultAccentColor = state.editorAccentColor,
                             onApplyPatch = { viewModel.applyStylePatch(it) },
                             onClearStyle = { viewModel.clearSelectionStyle() },
                             onInsertImage = { imagePickerLauncher.launch("image/*") },
                             onToggleRawMode = { viewModel.toggleRawMode() },
-                            onSetDefaultFont = { viewModel.applyEditorDefaults(fontFamily = it) },
-                            onSetDefaultSize = { viewModel.applyEditorDefaults(fontSize = it) },
-                            onSetDefaultTextColor = {
-                                viewModel.applyEditorDefaults(textColor = it, clearTextColor = it == null)
-                            },
-                            onSetDefaultAccentColor = {
-                                viewModel.applyEditorDefaults(accentColor = it, clearAccentColor = it == null)
-                            },
                         )
                     }
 
-                    Box(modifier = Modifier.weight(1f)) {
-                        if (state.galleryOpen) {
-                            MemoryGalleryScreen(
-                                palette = palette,
-                                items = state.galleryItems,
-                                filter = state.galleryFilter,
-                                lightboxIndex = state.lightboxIndex,
-                                onBack = { viewModel.closeMemoryGallery() },
-                                onFilterChange = { viewModel.updateGalleryFilter(it) },
-                                onOpenLightbox = { viewModel.openLightbox(it) },
-                                onCloseLightbox = { viewModel.closeLightbox() },
-                                onStepLightbox = { viewModel.stepLightbox(it) },
-                                onOpenParent = { viewModel.openGalleryParent(it) },
-                            )
-                        } else if (state.listViewOpen) {
-                            NoteListScreen(
-                                palette = palette,
-                                scope = state.listScope,
-                                trashMode = state.listTrashMode,
-                                trashItems = state.trashItems,
-                                sort = state.listSort,
-                                searchQuery = state.listSearchQuery,
-                                cards = state.noteCards,
-                                heatmap = state.heatmap,
-                                selectedDateIso = state.selectedDateIso,
-                                onBackToEditor = { viewModel.toggleListView(false) },
-                                onNewNote = {
-                                    viewModel.toggleListView(false)
-                                    viewModel.newScratchNote()
-                                },
-                                onSelectScope = { viewModel.setListScope(it) },
-                                onCycleSort = { viewModel.cycleListSort() },
-                                onSearchChange = { viewModel.updateListSearch(it) },
-                                onPrevMonth = { viewModel.shiftHeatmapMonth(-1) },
-                                onNextMonth = { viewModel.shiftHeatmapMonth(1) },
-                                onSelectHeatmapDate = { viewModel.openHeatmapDate(it) },
-                                onOpenCard = { viewModel.openCardFromList(it) },
-                                onRestoreTrash = { viewModel.restoreTrashItem(it) },
-                                onDeleteTrashForever = { viewModel.deleteTrashForever(it) },
-                                onEmptyTrash = { viewModel.emptyTrash() },
-                                onOpenInsights = { viewModel.openMoodInsights() },
-                            )
-                        } else if (state.showLockedNoteCard) {
-                            val lockedTitle = if (state.journalsActive || activeTab == null) {
-                                state.journalState?.heading ?: "Locked Journal"
-                            } else {
-                                activeTab.title
-                            }
-                            LockedNoteUnlockCard(
-                                palette = palette,
-                                title = lockedTitle,
-                                errorMessage = state.lockedNoteError,
-                                onUnlockTemp = { viewModel.unlockActiveNote(it, permanent = false) },
-                                onDecryptPermanent = { viewModel.unlockActiveNote(it, permanent = true) },
-                            )
-                        } else if (state.journalsActive || activeTab == null) {
-                            JournalPane(
-                                palette = palette,
-                                selectedDateIso = state.selectedDateIso,
-                                weekDays = state.weekDays,
-                                journalState = state.journalState,
-                                journalValue = state.journalValue,
-                                journalSpans = state.journalSpans,
-                                rawMode = state.rawMode,
-                                journalRichBlocks = state.journalRichBlocks,
-                                liveCursor = state.liveCursor,
-                                defaultFontSize = state.editorFontSize,
-                                defaultFontFamily = state.editorFontFamily,
-                                favoriteCategories = state.sidebar.favoriteCategories,
-                                favPickerOpen = state.favPickerOpen,
-                                onPrevWeek = { viewModel.shiftWeek(-1) },
-                                onNextWeek = { viewModel.shiftWeek(1) },
-                                onSelectDate = { viewModel.selectJournalDate(it) },
-                                onJumpToday = { viewModel.jumpToToday() },
-                                onCreateJournal = { viewModel.createDailyJournal() },
-                                onSelectMood = { viewModel.selectJournalMood(it) },
-                                onToggleFavoriteDefault = { viewModel.toggleJournalFavorite(null) },
-                                onToggleFavPicker = { viewModel.toggleFavPicker() },
-                                onToggleFavoriteCategory = { viewModel.toggleJournalFavorite(it) },
-                                onJournalTextChange = { viewModel.onJournalTextChanged(it) },
-                                onLiveBlockValueChange = { block, value -> viewModel.onLiveBlockValueChange(block, value) },
-                                onImageClick = { viewModel.onImageClick(it) },
-                                onImageDragX = { block, x -> viewModel.moveImageHorizontally(block, x) },
-                                onImageResize = { block, w -> viewModel.resizeImage(block, w) },
-                                onImageRemove = { block -> viewModel.removeImage(block) },
-                                resolveAssetPath = { src ->
-                                    viewModel.resolveAssetPath(
-                                        src,
-                                        state.journalState?.filePath?.takeIf { state.journalState?.exists == true },
-                                    )
-                                },
-                                liveEnhancements = viewModel.enhancementsFor(state.journalValue.text),
-                                onToggleChecklist = { viewModel.toggleChecklistAt(it) },
-                            )
-                        } else if (state.rawMode) {
-                            MarkdownEditorPane(
-                                palette = palette,
-                                value = activeTab.value,
-                                spans = activeTab.spans,
-                                placeholder = "Write Markdown…",
-                                onValueChange = { viewModel.onActiveTabTextChanged(it) },
-                            )
-                        } else {
-                            LiveMarkdownEditor(
-                                palette = palette,
-                                rawText = activeTab.value.text,
-                                blocks = activeTab.richBlocks,
-                                liveCursor = state.liveCursor,
-                                defaultFontSize = state.editorFontSize,
-                                defaultFontFamily = state.editorFontFamily,
-                                notePath = activeTab.path,
-                                placeholder = "Write Markdown…",
-                                modifier = Modifier.fillMaxSize(),
-                                onBlockValueChange = { block, value -> viewModel.onLiveBlockValueChange(block, value) },
-                                onImageClick = { viewModel.onImageClick(it) },
-                                onImageDragX = { block, x -> viewModel.moveImageHorizontally(block, x) },
-                                onImageResize = { block, w -> viewModel.resizeImage(block, w) },
-                                onImageRemove = { block -> viewModel.removeImage(block) },
-                                resolveAssetPath = { src -> viewModel.resolveAssetPath(src, activeTab.path) },
-                                enhancements = viewModel.enhancementsFor(activeTab.value.text),
-                                onToggleChecklist = { viewModel.toggleChecklistAt(it) },
-                            )
-                        }
-                    }
-
-                    val (rawPath, isDirty, eol, stats) = if (!state.journalsActive && activeTab != null) {
-                        Tuple4(activeTab.path ?: activeTab.title, activeTab.isDirty, activeTab.lineEnding, activeTab.stats)
-                    } else {
-                        val js = state.journalState
-                        Tuple4(
-                            js?.filePath ?: "journals/${state.selectedDateIso}.md",
-                            false,
-                            "LF",
-                            state.journalStats,
+                    AnimatedVisibility(
+                        visible = shouldShowBottomNav(
+                            isTabletRail = isTabletRail,
+                            imeVisible = imeVisible,
+                            isLocked = state.appLocked,
+                        ),
+                        enter = slideInVertically { it } + fadeIn(),
+                        exit = slideOutVertically { it } + fadeOut(),
+                    ) {
+                        FolioBottomNavBar(
+                            palette = palette,
+                            currentDestination = activeDestination,
+                            onSelectDestination = selectPrimaryDestination,
                         )
                     }
-
-                    StatusBar(
-                        palette = palette,
-                        pathLabel = relativeDisplayPath(rawPath, state.syncFolderPath),
-                        isDirty = isDirty,
-                        lineEnding = eol,
-                        stats = stats,
-                        syncStatus = state.syncStatus,
-                        onClickSync = { viewModel.openSyncModal() },
-                    )
+                    }
                 }
             }
+        }
+
+        if (tabsSheetOpen) {
+            OpenTabsBottomSheet(
+                palette = palette,
+                tabs = state.tabs,
+                activeTabId = state.activeTabId,
+                journalsActive = state.journalsActive,
+                onSelectJournals = { selectPrimaryDestination(PrimaryDestination.JOURNALS) },
+                onSelectTab = {
+                    viewModel.closeMemoryGallery()
+                    viewModel.closeMoodInsights()
+                    viewModel.toggleListView(false)
+                    viewModel.selectTab(it)
+                },
+                onCloseTab = { viewModel.requestCloseTab(it) },
+                onNewNote = {
+                    viewModel.closeMemoryGallery()
+                    viewModel.closeMoodInsights()
+                    viewModel.toggleListView(false)
+                    viewModel.newScratchNote()
+                },
+                onDismiss = { tabsSheetOpen = false },
+            )
         }
 
         state.pendingModal?.let { modal ->
@@ -617,17 +819,58 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
             )
         }
 
-        state.syncModal?.let { syncModal ->
-            SyncModalDialog(
-                modal = syncModal,
+        if (state.settingsOpen) {
+            SettingsModalSheet(
                 palette = palette,
-                onUpdate = { viewModel.updateSyncModal(it) },
+                activeCategory = state.settingsCategory,
+                darkMode = state.darkMode,
+                defaultFontFamily = state.editorFontFamily,
+                defaultFontSize = state.editorFontSize,
+                defaultTextColor = state.editorTextColor,
+                defaultAccentColor = state.editorAccentColor,
+                dailyReminder = state.dailyReminder,
+                appLockStatus = state.appLockStatus,
+                syncModal = state.syncModal,
+                trashCount = state.trashItems.size,
+                checkUpdatesOnStartup = state.checkUpdatesOnStartup,
+                currentVersion = state.currentVersion,
+                updateStatus = state.updateStatus,
+                onSelectCategory = { viewModel.setSettingsCategory(it) },
+                onToggleTheme = { viewModel.toggleTheme() },
+                onSetDefaultFont = { viewModel.applyEditorDefaults(fontFamily = it) },
+                onSetDefaultSize = { viewModel.applyEditorDefaults(fontSize = it) },
+                onSetDefaultTextColor = {
+                    viewModel.applyEditorDefaults(textColor = it, clearTextColor = it == null)
+                },
+                onSetDefaultAccentColor = {
+                    viewModel.applyEditorDefaults(accentColor = it, clearAccentColor = it == null)
+                },
+                onToggleDailyReminder = {
+                    if (!state.dailyReminder.enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                        if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                    viewModel.toggleDailyJournalReminder()
+                },
+                onStepReminderHour = { viewModel.stepDailyReminderHour(it) },
+                onSetReminderMinute = { viewModel.setDailyReminderMinute(it) },
+                onSaveAppPin = { pin, idleMins, allowBio -> viewModel.saveAppLockPin(pin, idleMins, allowBio) },
+                onUpdateAppLock = { enabled, idleMins, allowBio -> viewModel.updateAppLockSettings(enabled, idleMins, allowBio) },
+                onLockAppNow = { viewModel.lockAppNow() },
+                onClearAppPin = { viewModel.clearAppLockPin() },
+                onUpdateSync = { viewModel.updateSyncModal(it) },
                 onDiscoverRepos = { viewModel.discoverReposWithPat() },
                 onSelectRepo = { viewModel.selectDiscoveredRepo(it) },
                 onConnectPat = { viewModel.connectWithPat() },
                 onSyncNow = { viewModel.triggerSyncNow() },
-                onDisconnect = { viewModel.disconnectGitHub() },
-                onDismiss = { viewModel.closeSyncModal() },
+                onDisconnectSync = { viewModel.disconnectGitHub() },
+                onExportWorkspaceZip = {
+                    exportZipWorkspaceLauncher.launch("folio-backup-${java.time.LocalDate.now()}.zip")
+                },
+                onEmptyTrash = { viewModel.emptyTrash() },
+                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                onSetCheckUpdatesOnStartup = { viewModel.setCheckUpdatesOnStartup(it) },
+                onDismiss = { viewModel.closeSettings() },
             )
         }
 
@@ -644,8 +887,8 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
             MemoryImageSettingsDialog(
                 palette = palette,
                 block = selectedImage,
-                onUpdate = { width, align, xPercent, wrap ->
-                    viewModel.updateImage(selectedImage, width, align, xPercent, wrap)
+                onUpdate = { width, height, align, xPercent, wrap ->
+                    viewModel.updateImage(selectedImage, width, height, align, xPercent, wrap)
                 },
                 onDismiss = { viewModel.dismissImageSettings() },
             )
@@ -689,17 +932,13 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                 metadata = propMeta,
                 activeCategories = propCats,
                 allCategories = state.sidebar.favoriteCategories,
-                rawMode = state.rawMode,
                 canMoveToTrash = canMoveToTrash,
-                isLockedOnDisk = state.isActiveLockedOnDisk,
-                isTempUnlocked = state.isActiveTempUnlocked,
                 relations = state.noteRelations,
                 revisions = state.noteHistory,
                 selectedRevisionId = state.selectedRevisionId,
                 diffHunks = state.diffHunks,
                 onPatchMetadata = { viewModel.patchActiveNoteMetadata(it) },
                 onToggleFavoriteCategory = { viewModel.toggleActiveNoteFavoriteCategory(it) },
-                onToggleRawMode = { viewModel.toggleRawMode() },
                 onMoveToTrash = { viewModel.moveActiveNoteToTrash() },
                 onOpenLinkedPath = { viewModel.openLinkedPathFromSheet(it) },
                 onSelectRevision = { viewModel.selectHistoryRevision(it) },
@@ -716,53 +955,7 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                     val stem = propTitle.removeSuffix(".md").ifEmpty { "note" }
                     exportZipNoteLauncher.launch("$stem.zip")
                 },
-                onRequestLockNote = { viewModel.openNoteLockDialog() },
-                onRelockTempNote = { viewModel.relockActiveTempNote() },
                 onDismiss = { viewModel.togglePropertiesSheet(false) },
-            )
-        }
-
-        val ctx = LocalContext.current
-        val notifLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.RequestPermission(),
-        ) { }
-        if (state.insightsOpen && state.moodInsights != null) {
-            MoodInsightsDialog(
-                palette = palette,
-                windowDays = state.insightsWindowDays,
-                insights = state.moodInsights!!,
-                dailyReminder = state.dailyReminder,
-                onSelectWindow = { viewModel.openMoodInsights(it) },
-                onOpenNoteRel = { viewModel.openNoteFromInsightRel(it) },
-                onToggleDailyReminder = {
-                    if (!state.dailyReminder.enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                        if (!granted) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    viewModel.toggleDailyJournalReminder()
-                },
-                onCycleReminderHour = { viewModel.cycleDailyReminderHour() },
-                onDismiss = { viewModel.closeMoodInsights() },
-            )
-        }
-
-        if (state.appLockDialogOpen) {
-            AppLockSettingsDialog(
-                palette = palette,
-                status = state.appLockStatus,
-                onSavePin = { pin, idleMins, allowBio -> viewModel.saveAppLockPin(pin, idleMins, allowBio) },
-                onUpdateSettings = { enabled, idleMins, allowBio -> viewModel.updateAppLockSettings(enabled, idleMins, allowBio) },
-                onLockNow = { viewModel.lockAppNow() },
-                onClearPin = { viewModel.clearAppLockPin() },
-                onDismiss = { viewModel.closeAppLockDialog() },
-            )
-        }
-
-        if (state.noteLockDialogOpen) {
-            NoteLockDialog(
-                palette = palette,
-                onEncrypt = { viewModel.lockActiveNote(it) },
-                onDismiss = { viewModel.closeNoteLockDialog() },
             )
         }
 
@@ -778,9 +971,31 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
     }
 }
 
-private data class Tuple4(
-    val path: String,
-    val dirty: Boolean,
-    val eol: String,
-    val stats: FolioTextStats,
-)
+private fun shareGalleryImage(context: Context, item: FolioMemoryGalleryItem) {
+    val srcFile = java.io.File(item.imagePath)
+    if (!srcFile.isFile) {
+        android.widget.Toast.makeText(context, "Image file not found.", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    val filesRoot = context.filesDir.canonicalPath
+    val cacheRoot = context.cacheDir.canonicalPath
+    val canonSrc = runCatching { srcFile.canonicalPath }.getOrDefault(srcFile.absolutePath)
+    val shareFile = if (canonSrc.startsWith(filesRoot) || canonSrc.startsWith(cacheRoot)) {
+        srcFile
+    } else {
+        val shareDir = java.io.File(context.cacheDir, "share").apply { mkdirs() }
+        java.io.File(shareDir, srcFile.name).also { dst -> srcFile.copyTo(dst, overwrite = true) }
+    }
+    val uri = androidx.core.content.FileProvider.getUriForFile(
+        context,
+        "${context.packageName}.fileprovider",
+        shareFile,
+    )
+    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+        type = galleryShareMimeType(item.imagePath)
+        putExtra(Intent.EXTRA_STREAM, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(shareIntent, "Share Memory"))
+}
+

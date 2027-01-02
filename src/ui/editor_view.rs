@@ -20,14 +20,15 @@ use crate::app::journal::default_notes_folder;
 use crate::app::keymap::EDITOR_KEY_CONTEXT;
 use crate::app::theme::{Theme, parse_hex_hsla};
 use crate::core::markdown::{
-    ActiveTypingStyle, CalloutKind, DocBlock, ImageAlign, ImageWrap, InlineStyle, InlineStylePatch,
-    LineRegion, MarkdownTableBlock, RichTextLine, StyledRun, TableAlign, TokenKind, VisualLine,
-    apply_inline_style, apply_text_edit_preserving_meta, clear_inline_style,
+    ActiveTypingStyle, CalloutKind, DocBlock, ImageAlign, ImageResizeHandle, ImageWrap,
+    InlineStyle, InlineStylePatch, LineRegion, MEMORY_MAX_HEIGHT, MarkdownTableBlock,
+    RichTextLine, StyledRun, TableAlign, TokenKind, VisualLine, apply_inline_style,
+    apply_text_edit_preserving_meta, clear_inline_style, compute_memory_resize,
     extract_fenced_code_blocks, extract_markdown_tables, insert_image_at, live_backspace,
     live_delete, live_line_end, live_line_home, live_move_left, live_move_right, live_snap_offset,
     move_image_anchor, parse_rich_blocks, remove_image_anchor, serialize_image_tag,
-    split_folio_meta, square_wrap_regions_min, toggle_checklist_at_offset, update_image_attrs,
-    visible_byte_range_after_edit, wrap_line_with_schedule,
+    split_folio_meta, square_wrap_regions_min, toggle_checklist_at_offset,
+    update_image_attrs_with_height, visible_byte_range_after_edit, wrap_line_with_schedule,
 };
 use crate::core::buffer::selection::Selection;
 use crate::core::note::{Note, NoteId};
@@ -36,6 +37,9 @@ use crate::storage::assets::{
     MemoryImageSource, image_dimensions, is_supported_image_path, resolve_markdown_asset_path,
     save_memory_image,
 };
+
+use super::icons::{FolioIcon, lucide_icon};
+use super::journal_view::EDITORIAL_MAX_WIDTH;
 
 pub type AssetSavedCallback = Arc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 pub type WikiLinkCallback = Arc<dyn Fn(String, &mut Window, &mut App)>;
@@ -77,21 +81,18 @@ struct DraggedMemory {
     alt: String,
     disk_path: Option<PathBuf>,
     width: Option<u32>,
+    height: Option<u32>,
     align: ImageAlign,
     wrap: ImageWrap,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ResizeEdge {
-    Left,
-    Right,
 }
 
 #[derive(Clone, Debug)]
 struct ResizedMemory {
     raw_range: Range<usize>,
-    edge: ResizeEdge,
+    handle: ImageResizeHandle,
     start_width: f32,
+    start_height: f32,
+    start_has_custom_height: bool,
     align: ImageAlign,
     x_percent: u8,
     wrap: ImageWrap,
@@ -190,6 +191,8 @@ pub struct EditorView {
     rich_geom: HashMap<usize, RichRowGeom>,
     is_selecting: bool,
     active_typing: ActiveTypingStyle,
+    /// Keeps an explicit toolbar selection alive when clicking elsewhere in the note before typing.
+    style_armed: bool,
     saved_typing_styles: HashMap<NoteStyleKey, ActiveTypingStyle>,
     pub raw_mode: bool,
     pub sync_folder: Option<PathBuf>,
@@ -197,8 +200,8 @@ pub struct EditorView {
     pub on_asset_saved: Option<AssetSavedCallback>,
     pub on_open_wikilink: Option<WikiLinkCallback>,
     drag_x_percent: Option<u8>,
-    resize_start_x: Option<f32>,
-    resize_preview: Option<(Range<usize>, u32)>,
+    resize_start: Option<Point<Pixels>>,
+    resize_preview: Option<(Range<usize>, u32, Option<u32>)>,
     image_dims: HashMap<PathBuf, (u32, u32)>,
     _focus_sub: Option<gpui::Subscription>,
 }
@@ -223,6 +226,7 @@ impl EditorView {
             rich_geom: HashMap::new(),
             is_selecting: false,
             active_typing: ActiveTypingStyle::default(),
+            style_armed: false,
             saved_typing_styles: HashMap::new(),
             raw_mode: false,
             sync_folder,
@@ -230,7 +234,7 @@ impl EditorView {
             on_asset_saved: None,
             on_open_wikilink: None,
             drag_x_percent: None,
-            resize_start_x: None,
+            resize_start: None,
             resize_preview: None,
             image_dims: HashMap::new(),
             _focus_sub: None,
@@ -273,7 +277,9 @@ impl EditorView {
             note.mutate_buffer(|buf| buf.move_to(offset));
             cx.notify();
         });
-        self.refresh_active_typing(cx);
+        if !self.style_armed {
+            self.refresh_active_typing(cx);
+        }
         cx.notify();
     }
 
@@ -294,8 +300,9 @@ impl EditorView {
         self.line_bounds.clear();
         self.rich_geom.clear();
         self.is_selecting = false;
+        self.style_armed = false;
         self.drag_x_percent = None;
-        self.resize_start_x = None;
+        self.resize_start = None;
         self.resize_preview = None;
         let next_key = Self::style_key_for_note(self.note.read(cx));
         self.active_typing = self
@@ -313,6 +320,7 @@ impl EditorView {
         self.line_layouts.clear();
         self.line_bounds.clear();
         self.rich_geom.clear();
+        self.style_armed = false;
         self.refresh_active_typing(cx);
         window.focus(&self.focus_handle, cx);
         cx.notify();
@@ -348,9 +356,11 @@ impl EditorView {
         let sel = self.note.read(cx).buffer().selection().range();
         if sel.is_empty() {
             self.active_typing.apply_patch(patch);
+            self.style_armed = true;
             cx.notify();
             return;
         }
+        self.style_armed = false;
         let raw = self.note.read(cx).buffer().text();
         let updated = apply_inline_style(&raw, sel.clone(), patch);
         if updated != raw {
@@ -365,9 +375,11 @@ impl EditorView {
         let sel = self.note.read(cx).buffer().selection().range();
         if sel.is_empty() {
             self.active_typing.clear();
+            self.style_armed = true;
             cx.notify();
             return;
         }
+        self.style_armed = false;
         let raw = self.note.read(cx).buffer().text();
         let updated = clear_inline_style(&raw, sel.clone());
         if updated != raw {
@@ -505,10 +517,11 @@ impl EditorView {
             dragged.wrap
         };
         if let Some(x) = x_pct {
-            let (updated, final_range) = update_image_attrs(
+            let (updated, final_range) = update_image_attrs_with_height(
                 &moved_raw,
                 moved_range,
                 dragged.width,
+                dragged.height,
                 dragged.align,
                 x,
                 next_wrap,
@@ -547,7 +560,9 @@ impl EditorView {
             note.mutate_buffer(f);
             cx.notify();
         });
-        self.refresh_active_typing(cx);
+        if !self.style_armed {
+            self.refresh_active_typing(cx);
+        }
         window.notify_text_selection_changed(&self.focus_handle);
         self.scroll_cursor_into_view(cx);
         cx.notify();
@@ -632,7 +647,6 @@ impl EditorView {
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let had_focus = self.focus_handle.is_focused(window);
         let prev_sel = self.note.read(cx).buffer().selection().range();
         self.is_selecting = true;
         window.focus(&self.focus_handle, cx);
@@ -653,7 +667,7 @@ impl EditorView {
                 return;
             }
         }
-        let moved = had_focus || !prev_sel.is_empty() || prev_sel.start != offset || ev.modifiers.shift;
+        let moved = !prev_sel.is_empty() || prev_sel.start != offset || ev.modifiers.shift;
         self.note.update(cx, |note, cx| {
             note.mutate_buffer(|buf| {
                 if ev.modifiers.shift {
@@ -664,7 +678,7 @@ impl EditorView {
             });
             cx.notify();
         });
-        if moved {
+        if moved && !self.style_armed {
             self.refresh_active_typing(cx);
         }
         window.notify_text_selection_changed(&self.focus_handle);
@@ -678,22 +692,45 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let preview_w = self
+        let preview = self
             .resize_preview
             .as_ref()
-            .filter(|(r, _)| r == &resized.raw_range)
-            .map(|(_, w)| *w);
-        self.resize_start_x = None;
+            .filter(|(r, _, _)| r == &resized.raw_range)
+            .map(|(_, w, h)| (*w, *h));
+        self.resize_start = None;
         self.resize_preview = None;
-        let Some(new_w) = preview_w else {
+        let Some((new_w, new_h)) = preview else {
             cx.notify();
             return;
         };
         let raw = self.note.read(cx).buffer().text();
-        let (updated, final_range) = update_image_attrs(
+        let (updated, final_range) = update_image_attrs_with_height(
             &raw,
             resized.raw_range.clone(),
             Some(new_w),
+            new_h,
+            resized.align,
+            resized.x_percent,
+            resized.wrap,
+        );
+        self.replace_whole_text(&updated, Some(final_range.end), window, cx);
+    }
+
+    fn reset_memory_aspect(
+        &mut self,
+        resized: &ResizedMemory,
+        width: Option<u32>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.resize_start = None;
+        self.resize_preview = None;
+        let raw = self.note.read(cx).buffer().text();
+        let (updated, final_range) = update_image_attrs_with_height(
+            &raw,
+            resized.raw_range.clone(),
+            width,
+            None,
             resized.align,
             resized.x_percent,
             resized.wrap,
@@ -702,10 +739,16 @@ impl EditorView {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let had_selection = self.is_selecting
+            && !self.note.read(cx).buffer().selection().is_empty();
         self.is_selecting = false;
         self.drag_x_percent = None;
-        if self.resize_preview.is_some() || self.resize_start_x.is_some() {
-            self.resize_start_x = None;
+        if had_selection {
+            self.style_armed = false;
+            self.refresh_active_typing(cx);
+        }
+        if self.resize_preview.is_some() || self.resize_start.is_some() {
+            self.resize_start = None;
             self.resize_preview = None;
             cx.notify();
         }
@@ -952,6 +995,9 @@ impl EntityInputHandler for EditorView {
                 let explicit = styled_typing.then_some(&self.active_typing.style);
                 let (updated, new_cursor) =
                     apply_text_edit_preserving_meta(&raw, clamped_range, new_text, explicit);
+                if styled_typing {
+                    self.style_armed = false;
+                }
                 self.marked_range = None;
                 self.replace_whole_text(&updated, Some(new_cursor), window, cx);
                 window.notify_text_input_changed(&self.focus_handle);
@@ -1374,7 +1420,8 @@ impl Render for EditorView {
         let code_blocks = extract_fenced_code_blocks(&raw_text);
         let tables = extract_markdown_tables(&raw_text);
         let ed = cx.entity();
-        let content_w = (f32::from(window.viewport_size().width) - 360.0).max(360.0);
+        let content_w = (f32::from(window.viewport_size().width) - 390.0)
+            .clamp(340.0, EDITORIAL_MAX_WIDTH - 100.0);
         let line_h = config.editor_line_height.max(20.0);
         let full_regions = vec![LineRegion {
             x_start: 0.0,
@@ -1386,15 +1433,16 @@ impl Render for EditorView {
         let ed_resize_move = ed.clone();
         let ed_resize_drop = ed.clone();
         let end_byte = body_len;
-        let mut flow = div()
+        let flow_outer = div()
             .id("live-editor-flow")
             .flex_1()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.flow_scroll)
-            .py(px(12.0))
+            .py(px(16.0))
             .flex()
             .flex_col()
+            .items_center()
             .on_drag_move::<DraggedMemory>(move |ev, _window, cx| {
                 let d_w = ev
                     .drag(cx)
@@ -1411,17 +1459,22 @@ impl Render for EditorView {
                 });
             })
             .on_drag_move::<ResizedMemory>(move |ev, _window, cx| {
-                let mouse_x = f32::from(ev.event.position.x);
+                let pos = ev.event.position;
                 let d = ev.drag(cx).clone();
                 ed_resize_move.update(cx, |this, cx| {
-                    let start_x = *this.resize_start_x.get_or_insert(mouse_x);
-                    let dx = mouse_x - start_x;
-                    let target_w = match d.edge {
-                        ResizeEdge::Right => d.start_width + dx,
-                        ResizeEdge::Left => d.start_width - dx,
-                    };
-                    let clamped_w = target_w.clamp(120.0, content_w).round() as u32;
-                    this.resize_preview = Some((d.raw_range, clamped_w));
+                    let start = *this.resize_start.get_or_insert(pos);
+                    let dx = f32::from(pos.x - start.x);
+                    let dy = f32::from(pos.y - start.y);
+                    let (new_w, new_h) = compute_memory_resize(
+                        d.handle,
+                        d.start_width,
+                        d.start_height,
+                        d.start_has_custom_height,
+                        dx,
+                        dy,
+                        content_w,
+                    );
+                    this.resize_preview = Some((d.raw_range, new_w, new_h));
                     cx.notify();
                 });
             })
@@ -1437,6 +1490,14 @@ impl Render for EditorView {
                     this.commit_memory_resize(&r, window, cx);
                 });
             });
+
+        let mut flow = div()
+            .id("editorial-column")
+            .w_full()
+            .max_w(px(EDITORIAL_MAX_WIDTH))
+            .mx_auto()
+            .flex()
+            .flex_col();
 
         flow = flow.child(memory_drop_bar(("drop-top", 0), 0, ed.clone(), &theme));
 
@@ -1478,11 +1539,11 @@ impl Render for EditorView {
                                             .items_center()
                                             .justify_between()
                                             .px(px(10.0))
-                                            .py(px(3.0))
-                                            .rounded_t(px(6.0))
-                                            .bg(theme.bg_chrome)
+                                            .py(px(4.0))
+                                            .rounded_t(px(8.0))
+                                            .bg(theme.bg_code_block)
                                             .border_1()
-                                            .border_color(theme.border_hairline)
+                                            .border_color(theme.border_subtle)
                                             .child(
                                                 div()
                                                     .text_size(px(10.5))
@@ -1492,10 +1553,13 @@ impl Render for EditorView {
                                             .child(
                                                 div()
                                                     .id(("code-copy", row))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
                                                     .px(px(7.0))
-                                                    .py(px(1.5))
-                                                    .rounded(px(4.0))
-                                                    .bg(theme.bg_canvas)
+                                                    .py(px(2.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(theme.bg_card)
                                                     .border_1()
                                                     .border_color(theme.border_hairline)
                                                     .text_size(px(10.5))
@@ -1507,6 +1571,7 @@ impl Render for EditorView {
                                                             ClipboardItem::new_string(code_payload.clone()),
                                                         );
                                                     })
+                                                    .child(lucide_icon(FolioIcon::Copy, 11.0, theme.accent_primary))
                                                     .child("Copy"),
                                             ),
                                     ),
@@ -1533,6 +1598,7 @@ impl Render for EditorView {
                     src,
                     alt,
                     width,
+                    height,
                     align,
                     x_percent,
                     wrap,
@@ -1544,12 +1610,15 @@ impl Render for EditorView {
                         &self.fallback_folder,
                     );
 
-                    let eff_width = self
+                    let (eff_width, eff_height) = match self
                         .resize_preview
                         .as_ref()
-                        .filter(|(r, _)| r == &raw_range)
-                        .map(|(_, w)| *w)
-                        .or(width);
+                        .filter(|(r, _, _)| r == &raw_range)
+                    {
+                        Some((_, w, h)) => (Some(*w), *h),
+                        None => (width, height),
+                    };
+                    let nat_dims = self.cached_image_dims(disk_path.as_deref());
 
                     if wrap == ImageWrap::Square {
                         let display_w = eff_width
@@ -1560,11 +1629,13 @@ impl Render for EditorView {
                         let img_left = free * f32::from(x_percent.min(100)) / 100.0;
                         let regions =
                             square_wrap_regions_min(content_w, display_w, x_percent, 14.0, 140.0);
-                        let nat_dims = self.cached_image_dims(disk_path.as_deref());
-                        let media_h = nat_dims
-                            .map(|(nw, nh)| display_w * (nh as f32 / nw.max(1) as f32))
-                            .unwrap_or(display_w * 0.72)
-                            .min(460.0);
+                        let media_h = match eff_height {
+                            Some(h) => (h as f32).clamp(80.0, MEMORY_MAX_HEIGHT),
+                            None => nat_dims
+                                .map(|(nw, nh)| display_w * (nh as f32 / nw.max(1) as f32))
+                                .unwrap_or(display_w * 0.72)
+                                .min(460.0),
+                        };
                         let est_img_h = media_h + 12.0;
 
                         let mut group = div().relative().w_full().flex().flex_col();
@@ -1573,18 +1644,14 @@ impl Render for EditorView {
                         let mut next_idx = b_idx + 1;
                         let mut last_wrapped_end = raw_range.end;
 
-                        while next_idx < blocks.len() && rem_wrap_h > 0.0 {
+                        while !regions.is_empty() && next_idx < blocks.len() && rem_wrap_h > 0.0 {
                             let DocBlock::Text { lines, .. } = blocks[next_idx].clone() else {
                                 break;
                             };
                             for line in lines {
                                 last_wrapped_end = line.raw_range.end;
                                 let row = line.raw_line_index;
-                                let wrap_lines_count = if regions.is_empty() {
-                                    0
-                                } else {
-                                    (rem_wrap_h / line_h).ceil().max(0.0) as usize
-                                };
+                                let wrap_lines_count = (rem_wrap_h / line_h).ceil().max(0.0) as usize;
                                 let line_max_sz = line
                                     .runs
                                     .iter()
@@ -1645,6 +1712,8 @@ impl Render for EditorView {
                             &src,
                             &alt,
                             eff_width,
+                            eff_height,
+                            media_h,
                             align,
                             x_percent,
                             wrap,
@@ -1676,12 +1745,26 @@ impl Render for EditorView {
                         ImageAlign::Left => el.justify_start(),
                         ImageAlign::Center | ImageAlign::Full => el.justify_center(),
                     };
+                    let base_w = if align == ImageAlign::Full {
+                        content_w
+                    } else {
+                        eff_width.unwrap_or(500).max(120) as f32
+                    };
+                    let media_h = match eff_height {
+                        Some(h) => (h as f32).clamp(80.0, MEMORY_MAX_HEIGHT),
+                        None => nat_dims
+                            .map(|(nw, nh)| base_w * (nh as f32 / nw.max(1) as f32))
+                            .unwrap_or(base_w * 0.72)
+                            .min(460.0),
+                    };
                     let mut card = memory_image_card(
                         b_idx,
                         raw_range.clone(),
                         &src,
                         &alt,
                         eff_width,
+                        eff_height,
+                        media_h,
                         align,
                         x_percent,
                         wrap,
@@ -1690,8 +1773,8 @@ impl Render for EditorView {
                         &theme,
                     );
                     match align {
-                        ImageAlign::Full => card = card.w_full(),
-                        _ => card = card.w(px(eff_width.unwrap_or(500) as f32)),
+                        ImageAlign::Full if eff_width.is_none() => card = card.w_full(),
+                        _ => card = card.w(px(base_w)),
                     }
                     let drop_after = raw_range.end;
                     flow = flow
@@ -1723,7 +1806,7 @@ impl Render for EditorView {
             &theme,
         ));
 
-        root.child(flow)
+        root.child(flow_outer.child(flow))
     }
 }
 
@@ -2030,6 +2113,97 @@ fn render_table_card(
         .into_any_element()
 }
 
+fn memory_resize_handle(
+    b_idx: usize,
+    handle: ImageResizeHandle,
+    base: &ResizedMemory,
+    width: Option<u32>,
+    editor: Entity<EditorView>,
+) -> gpui::Stateful<gpui::Div> {
+    let (id_tag, cursor) = match handle {
+        ImageResizeHandle::Top => ("memory-resize-t", CursorStyle::ResizeUpDown),
+        ImageResizeHandle::Bottom => ("memory-resize-b", CursorStyle::ResizeUpDown),
+        ImageResizeHandle::Left => ("memory-resize-l", CursorStyle::ResizeLeftRight),
+        ImageResizeHandle::Right => ("memory-resize-r", CursorStyle::ResizeLeftRight),
+        ImageResizeHandle::TopLeft => ("memory-resize-tl", CursorStyle::ResizeUpRightDownLeft),
+        ImageResizeHandle::TopRight => ("memory-resize-tr", CursorStyle::ResizeUpLeftDownRight),
+        ImageResizeHandle::BottomLeft => ("memory-resize-bl", CursorStyle::ResizeUpLeftDownRight),
+        ImageResizeHandle::BottomRight => ("memory-resize-br", CursorStyle::ResizeUpRightDownLeft),
+    };
+    let positioned = match handle {
+        ImageResizeHandle::Top => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .top_0()
+            .left(px(14.0))
+            .right(px(14.0))
+            .h(px(10.0)),
+        ImageResizeHandle::Bottom => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .bottom_0()
+            .left(px(14.0))
+            .right(px(14.0))
+            .h(px(10.0)),
+        ImageResizeHandle::Left => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .top(px(14.0))
+            .bottom(px(14.0))
+            .left_0()
+            .w(px(10.0)),
+        ImageResizeHandle::Right => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .top(px(14.0))
+            .bottom(px(14.0))
+            .right_0()
+            .w(px(10.0)),
+        ImageResizeHandle::TopLeft => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .top_0()
+            .left_0()
+            .size(px(14.0)),
+        ImageResizeHandle::TopRight => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .top_0()
+            .right_0()
+            .size(px(14.0)),
+        ImageResizeHandle::BottomLeft => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .size(px(14.0)),
+        ImageResizeHandle::BottomRight => div()
+            .id((id_tag, b_idx))
+            .absolute()
+            .bottom_0()
+            .right_0()
+            .size(px(14.0)),
+    };
+    let has_custom_height = base.start_has_custom_height;
+    let payload = ResizedMemory {
+        handle,
+        ..base.clone()
+    };
+    let reset_payload = payload.clone();
+    positioned
+        .cursor(cursor)
+        .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
+            cx.stop_propagation();
+            if ev.click_count >= 2 && has_custom_height {
+                let r = reset_payload.clone();
+                editor.update(cx, |this, cx| {
+                    this.reset_memory_aspect(&r, width, window, cx);
+                });
+            }
+        })
+        .on_drag(payload, |_, _, _, cx| cx.new(|_| DragResizeGhost))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn memory_image_card(
     b_idx: usize,
@@ -2037,6 +2211,8 @@ fn memory_image_card(
     src: &str,
     alt: &str,
     width: Option<u32>,
+    height: Option<u32>,
+    media_height: f32,
     align: ImageAlign,
     x_percent: u8,
     wrap: ImageWrap,
@@ -2045,46 +2221,35 @@ fn memory_image_card(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let display_w = width.unwrap_or(320).max(120) as f32;
+    let display_h = media_height.max(80.0);
     let drag_payload = DraggedMemory {
         raw_range: raw_range.clone(),
         alt: alt.to_owned(),
         disk_path: disk_path.clone(),
         width,
+        height,
         align,
-        wrap,
-    };
-    let resize_left = ResizedMemory {
-        raw_range: raw_range.clone(),
-        edge: ResizeEdge::Left,
-        start_width: display_w,
-        align,
-        x_percent,
-        wrap,
-    };
-    let resize_right = ResizedMemory {
-        raw_range: raw_range.clone(),
-        edge: ResizeEdge::Right,
-        start_width: display_w,
-        align,
-        x_percent,
         wrap,
     };
 
-    let ed_rm = editor;
-    let rm_range = raw_range;
+    let ed_rm = editor.clone();
+    let rm_range = raw_range.clone();
     let hover = theme.bg_tab_hover;
 
     let media: AnyElement = if let Some(p) = disk_path {
-        img(p)
-            .w_full()
-            .max_h(px(460.0))
-            .object_fit(ObjectFit::Contain)
-            .rounded(px(8.0))
-            .into_any_element()
+        let mut image_el = img(p).w_full().rounded(px(8.0));
+        image_el = if let Some(h) = height {
+            image_el
+                .h(px((h as f32).clamp(80.0, MEMORY_MAX_HEIGHT)))
+                .object_fit(ObjectFit::Fill)
+        } else {
+            image_el.max_h(px(460.0)).object_fit(ObjectFit::Contain)
+        };
+        image_el.into_any_element()
     } else {
         div()
             .w_full()
-            .h(px(90.0))
+            .h(px(height.unwrap_or(90).max(80) as f32))
             .rounded(px(8.0))
             .bg(theme.bg_canvas)
             .flex()
@@ -2096,10 +2261,13 @@ fn memory_image_card(
             .into_any_element()
     };
 
-    div()
+    let mut card = div()
         .id(("memory-card", b_idx))
         .relative()
-        .rounded(px(8.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .overflow_hidden()
         .max_w_full()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -2115,37 +2283,44 @@ fn memory_image_card(
                     })
                 })
                 .child(media),
-        )
-        .child(
-            div()
-                .id(("memory-resize-l", b_idx))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .left_0()
-                .w(px(10.0))
-                .cursor(CursorStyle::ResizeLeftRight)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_drag(resize_left, |_, _, _, cx| cx.new(|_| DragResizeGhost)),
-        )
-        .child(
-            div()
-                .id(("memory-resize-r", b_idx))
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(px(10.0))
-                .cursor(CursorStyle::ResizeLeftRight)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_drag(resize_right, |_, _, _, cx| cx.new(|_| DragResizeGhost)),
-        )
-        .child(
-            div()
-                .id(("img-rm", b_idx))
-                .absolute()
-                .top(px(6.0))
-                .right(px(6.0))
+        );
+
+    let base_resize = ResizedMemory {
+        raw_range,
+        handle: ImageResizeHandle::BottomRight,
+        start_width: display_w,
+        start_height: display_h,
+        start_has_custom_height: height.is_some(),
+        align,
+        x_percent,
+        wrap,
+    };
+
+    for handle in [
+        ImageResizeHandle::Top,
+        ImageResizeHandle::Bottom,
+        ImageResizeHandle::Left,
+        ImageResizeHandle::Right,
+        ImageResizeHandle::TopLeft,
+        ImageResizeHandle::TopRight,
+        ImageResizeHandle::BottomLeft,
+        ImageResizeHandle::BottomRight,
+    ] {
+        card = card.child(memory_resize_handle(
+            b_idx,
+            handle,
+            &base_resize,
+            width,
+            editor.clone(),
+        ));
+    }
+
+    card.child(
+        div()
+            .id(("img-rm", b_idx))
+            .absolute()
+            .top(px(6.0))
+            .right(px(6.0))
                 .size(px(22.0))
                 .rounded_full()
                 .bg(theme.bg_modal_backdrop)
@@ -2168,7 +2343,7 @@ fn memory_image_card(
                         this.replace_whole_text(&updated, Some(cur), window, cx);
                     });
                 })
-                .child("×"),
+                .child(lucide_icon(FolioIcon::X, 12.0, theme.text_primary)),
         )
 }
 

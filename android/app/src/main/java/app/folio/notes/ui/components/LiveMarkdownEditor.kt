@@ -6,18 +6,20 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -68,7 +70,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.notes.rich.BlockGroup
 import app.folio.notes.rich.LiveCursorState
+import app.folio.notes.rich.MEMORY_MAX_HEIGHT
+import app.folio.notes.rich.MEMORY_MIN_HEIGHT
+import app.folio.notes.rich.MEMORY_MIN_WIDTH
+import app.folio.notes.rich.MemoryResizeHandle
 import app.folio.notes.rich.RichBlockView
+import app.folio.notes.rich.computeMemoryResize
 import app.folio.notes.rich.dragXPercent
 import app.folio.notes.rich.groupBlocksForWrap
 import app.folio.notes.ui.theme.FolioPalette
@@ -102,7 +109,7 @@ fun LiveMarkdownEditor(
     onBlockValueChange: (RichBlockView, TextFieldValue) -> Unit,
     onImageClick: (RichBlockView) -> Unit,
     onImageDragX: (RichBlockView, Int) -> Unit,
-    onImageResize: (RichBlockView, Int) -> Unit,
+    onImageResize: (RichBlockView, Int, Int?) -> Unit,
     onImageRemove: (RichBlockView) -> Unit,
     resolveAssetPath: (String) -> String?,
     enhancements: FolioLiveEnhancements = FolioLiveEnhancements(emptyList(), emptyList()),
@@ -168,7 +175,7 @@ fun LiveMarkdownEditor(
                                     resolveAssetPath = resolveAssetPath,
                                     onClick = { onImageClick(block) },
                                     onDragXCommit = { xPct -> onImageDragX(block, xPct) },
-                                    onResizeCommit = { nextW -> onImageResize(block, nextW) },
+                                    onResizeCommit = { nextW, nextH -> onImageResize(block, nextW, nextH) },
                                     onRemove = { onImageRemove(block) },
                                     modifier = Modifier.offset { IntOffset(xOffsetPx, 0) },
                                 )
@@ -217,7 +224,7 @@ fun LiveMarkdownEditor(
                                         resolveAssetPath = resolveAssetPath,
                                         onClick = { onImageClick(imageBlock) },
                                         onDragXCommit = { xPct -> onImageDragX(imageBlock, xPct) },
-                                        onResizeCommit = { nextW -> onImageResize(imageBlock, nextW) },
+                                        onResizeCommit = { nextW, nextH -> onImageResize(imageBlock, nextW, nextH) },
                                         onRemove = { onImageRemove(imageBlock) },
                                     )
                                     Spacer(Modifier.width(10.dp))
@@ -261,7 +268,7 @@ fun LiveMarkdownEditor(
                                         resolveAssetPath = resolveAssetPath,
                                         onClick = { onImageClick(imageBlock) },
                                         onDragXCommit = { xPct -> onImageDragX(imageBlock, xPct) },
-                                        onResizeCommit = { nextW -> onImageResize(imageBlock, nextW) },
+                                        onResizeCommit = { nextW, nextH -> onImageResize(imageBlock, nextW, nextH) },
                                         onRemove = { onImageRemove(imageBlock) },
                                     )
                                 }
@@ -511,17 +518,33 @@ private fun ImageBlockCard(
     resolveAssetPath: (String) -> String?,
     onClick: () -> Unit,
     onDragXCommit: (Int) -> Unit,
-    onResizeCommit: (Int) -> Unit,
+    onResizeCommit: (Int, Int?) -> Unit,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var bitmap by remember(block.src, notePath) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var failed by remember(block.src, notePath) { mutableStateOf(false) }
     var dragDeltaPx by remember(block.startUtf16, block.xPercent) { mutableFloatStateOf(0f) }
-    var resizeDeltaDp by remember(block.startUtf16, block.width, widthDp) { mutableFloatStateOf(0f) }
+    var previewWidthDp by remember(block.startUtf16, block.width, block.height, widthDp) {
+        mutableStateOf<Float?>(null)
+    }
+    var previewHeightDp by remember(block.startUtf16, block.width, block.height, widthDp) {
+        mutableStateOf<Float?>(null)
+    }
     val density = LocalDensity.current
-    val effectiveMaxDp = maxWidthDp.value.coerceAtLeast(120f)
-    val liveWidthDp = (widthDp.value + resizeDeltaDp).coerceIn(120f, effectiveMaxDp).dp
+    val effectiveMaxDp = maxWidthDp.value.coerceAtLeast(MEMORY_MIN_WIDTH)
+    val baseWidthDp = widthDp.value.coerceIn(MEMORY_MIN_WIDTH, effectiveMaxDp)
+    val baseHeightDp = (
+        block.height?.toFloat()
+            ?: bitmap?.let { b -> baseWidthDp * (b.height.toFloat() / b.width.coerceAtLeast(1).toFloat()) }
+            ?: (baseWidthDp * 0.72f)
+        ).coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT)
+    val activeWidthDp = (previewWidthDp ?: baseWidthDp).dp
+    val explicitHeightDp = if (previewWidthDp != null || previewHeightDp != null) {
+        previewHeightDp
+    } else {
+        block.height?.toFloat()
+    }
 
     LaunchedEffect(block.src, notePath) {
         val src = block.src
@@ -542,7 +565,7 @@ private fun ImageBlockCard(
 
     Box(
         modifier = modifier
-            .width(liveWidthDp)
+            .width(activeWidthDp)
             .offset { IntOffset(dragDeltaPx.roundToInt(), 0) }
             .clip(RoundedCornerShape(10.dp))
             .background(palette.bgChrome)
@@ -565,19 +588,27 @@ private fun ImageBlockCard(
     ) {
         val current = bitmap
         if (current != null) {
+            val imageMod = Modifier
+                .fillMaxWidth()
+                .let { mod ->
+                    if (explicitHeightDp != null) {
+                        mod.height(explicitHeightDp.coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT).dp)
+                    } else {
+                        mod
+                    }
+                }
+                .clip(RoundedCornerShape(9.dp))
             Image(
                 bitmap = current,
                 contentDescription = block.alt,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp)),
-                contentScale = ContentScale.FillWidth,
+                modifier = imageMod,
+                contentScale = if (explicitHeightDp != null) ContentScale.FillBounds else ContentScale.FillWidth,
             )
         } else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(88.dp),
+                    .height((explicitHeightDp ?: 88f).coerceIn(MEMORY_MIN_HEIGHT, MEMORY_MAX_HEIGHT).dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -592,71 +623,30 @@ private fun ImageBlockCard(
             }
         }
 
-        // Left & right edge resize hit targets (minimal visual handles, no text chrome).
-        Row(modifier = Modifier.matchParentSize()) {
-            Box(
-                modifier = Modifier
-                    .width(16.dp)
-                    .fillMaxHeight()
-                    .pointerInput(block.startUtf16, widthDp, effectiveMaxDp) {
-                        detectHorizontalDragGestures(
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                resizeDeltaDp -= with(density) { dragAmount.toDp().value }
-                            },
-                            onDragEnd = {
-                                val nextWidth = (widthDp.value + resizeDeltaDp)
-                                    .coerceIn(120f, effectiveMaxDp)
-                                    .roundToInt()
-                                resizeDeltaDp = 0f
-                                onResizeCommit(nextWidth)
-                            },
-                            onDragCancel = { resizeDeltaDp = 0f },
-                        )
-                    },
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 3.dp)
-                        .width(3.dp)
-                        .height(26.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(palette.textPrimary.copy(alpha = 0.35f)),
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            Box(
-                modifier = Modifier
-                    .width(16.dp)
-                    .fillMaxHeight()
-                    .pointerInput(block.startUtf16, widthDp, effectiveMaxDp) {
-                        detectHorizontalDragGestures(
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                resizeDeltaDp += with(density) { dragAmount.toDp().value }
-                            },
-                            onDragEnd = {
-                                val nextWidth = (widthDp.value + resizeDeltaDp)
-                                    .coerceIn(120f, effectiveMaxDp)
-                                    .roundToInt()
-                                resizeDeltaDp = 0f
-                                onResizeCommit(nextWidth)
-                            },
-                            onDragCancel = { resizeDeltaDp = 0f },
-                        )
-                    },
-            ) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 3.dp)
-                        .width(3.dp)
-                        .height(26.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(palette.textPrimary.copy(alpha = 0.35f)),
-                )
-            }
+        // Invisible 8-perimeter edge & corner hit targets (vertical, horizontal, diagonal).
+        MemoryResizeHandle.entries.forEach { handle ->
+            MemoryResizeHandleTarget(
+                handle = handle,
+                blockKey = block.startUtf16,
+                baseWidthDp = baseWidthDp,
+                baseHeightDp = baseHeightDp,
+                hasCustomHeight = block.height != null,
+                effectiveMaxDp = effectiveMaxDp,
+                density = density,
+                onPreview = { w, h ->
+                    previewWidthDp = w.toFloat()
+                    previewHeightDp = h?.toFloat()
+                },
+                onCommit = { w, h ->
+                    previewWidthDp = null
+                    previewHeightDp = null
+                    onResizeCommit(w, h)
+                },
+                onCancel = {
+                    previewWidthDp = null
+                    previewHeightDp = null
+                },
+            )
         }
 
         // Single corner close ('×') button.
@@ -678,4 +668,104 @@ private fun ImageBlockCard(
             )
         }
     }
+}
+
+@Composable
+private fun BoxScope.MemoryResizeHandleTarget(
+    handle: MemoryResizeHandle,
+    blockKey: Int,
+    baseWidthDp: Float,
+    baseHeightDp: Float,
+    hasCustomHeight: Boolean,
+    effectiveMaxDp: Float,
+    density: androidx.compose.ui.unit.Density,
+    onPreview: (Int, Int?) -> Unit,
+    onCommit: (Int, Int?) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val positioned = when (handle) {
+        MemoryResizeHandle.TOP -> Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp)
+            .height(18.dp)
+        MemoryResizeHandle.BOTTOM -> Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp)
+            .height(18.dp)
+        MemoryResizeHandle.LEFT -> Modifier
+            .align(Alignment.CenterStart)
+            .width(18.dp)
+            .padding(vertical = 22.dp)
+            .height((baseHeightDp - 44f).coerceAtLeast(24f).dp)
+        MemoryResizeHandle.RIGHT -> Modifier
+            .align(Alignment.CenterEnd)
+            .width(18.dp)
+            .padding(vertical = 22.dp)
+            .height((baseHeightDp - 44f).coerceAtLeast(24f).dp)
+        MemoryResizeHandle.TOP_LEFT -> Modifier.align(Alignment.TopStart).size(22.dp)
+        MemoryResizeHandle.TOP_RIGHT -> Modifier.align(Alignment.TopEnd).size(22.dp)
+        MemoryResizeHandle.BOTTOM_LEFT -> Modifier.align(Alignment.BottomStart).size(22.dp)
+        MemoryResizeHandle.BOTTOM_RIGHT -> Modifier.align(Alignment.BottomEnd).size(22.dp)
+    }
+
+    Box(
+        modifier = positioned
+            .pointerInput(blockKey, handle, hasCustomHeight, baseWidthDp) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (hasCustomHeight) {
+                            onCommit(baseWidthDp.roundToInt(), null)
+                        }
+                    },
+                )
+            }
+            .pointerInput(blockKey, handle, baseWidthDp, baseHeightDp, hasCustomHeight, effectiveMaxDp) {
+                var totalDxDp = 0f
+                var totalDyDp = 0f
+                detectDragGestures(
+                    onDragStart = {
+                        totalDxDp = 0f
+                        totalDyDp = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        with(density) {
+                            totalDxDp += dragAmount.x.toDp().value
+                            totalDyDp += dragAmount.y.toDp().value
+                        }
+                        val next = computeMemoryResize(
+                            handle = handle,
+                            startWidth = baseWidthDp,
+                            startHeight = baseHeightDp,
+                            startHasCustomHeight = hasCustomHeight,
+                            dx = totalDxDp,
+                            dy = totalDyDp,
+                            maxWidth = effectiveMaxDp,
+                        )
+                        onPreview(next.width, next.height)
+                    },
+                    onDragEnd = {
+                        val finalDims = computeMemoryResize(
+                            handle = handle,
+                            startWidth = baseWidthDp,
+                            startHeight = baseHeightDp,
+                            startHasCustomHeight = hasCustomHeight,
+                            dx = totalDxDp,
+                            dy = totalDyDp,
+                            maxWidth = effectiveMaxDp,
+                        )
+                        totalDxDp = 0f
+                        totalDyDp = 0f
+                        onCommit(finalDims.width, finalDims.height)
+                    },
+                    onDragCancel = {
+                        totalDxDp = 0f
+                        totalDyDp = 0f
+                        onCancel()
+                    },
+                )
+            },
+    )
 }

@@ -83,6 +83,8 @@ pub struct MetaImageLayout {
     pub occ: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub w: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h: Option<u32>,
     #[serde(default = "default_x", skip_serializing_if = "is_default_x")]
     pub x: u8,
     #[serde(default = "default_wrap", skip_serializing_if = "is_default_wrap")]
@@ -91,7 +93,7 @@ pub struct MetaImageLayout {
 
 impl MetaImageLayout {
     fn is_default(&self) -> bool {
-        self.w.is_none() && self.x == 50 && self.wrap == "break"
+        self.w.is_none() && self.h.is_none() && self.x == 50 && self.wrap == "break"
     }
 }
 
@@ -271,6 +273,7 @@ pub enum DocBlock {
         src: String,
         alt: String,
         width: Option<u32>,
+        height: Option<u32>,
         align: ImageAlign,
         /// Horizontal image position as a percentage of free space (0 = Left, 100 = Right).
         x_percent: u8,
@@ -359,6 +362,7 @@ struct ParsedImage {
     src: String,
     alt: String,
     width: Option<u32>,
+    height: Option<u32>,
     align: ImageAlign,
     x_percent: u8,
     wrap: ImageWrap,
@@ -376,6 +380,7 @@ fn parse_image_line(line: &str) -> Option<ParsedImage> {
                 src: src.to_owned(),
                 alt: alt.to_owned(),
                 width: None,
+                height: None,
                 align: ImageAlign::Center,
                 x_percent: 50,
                 wrap: ImageWrap::Break,
@@ -391,6 +396,8 @@ fn parse_image_line(line: &str) -> Option<ParsedImage> {
         let alt = extract_html_attr(trimmed, "alt").unwrap_or_default();
         let width = extract_html_attr(trimmed, "width")
             .and_then(|w| w.trim_end_matches("px").trim().parse::<u32>().ok());
+        let height = extract_html_attr(trimmed, "height")
+            .and_then(|h| h.trim_end_matches("px").trim().parse::<u32>().ok());
         let align = match extract_html_attr(trimmed, "data-align")
             .as_deref()
             .map(str::to_ascii_lowercase)
@@ -419,6 +426,7 @@ fn parse_image_line(line: &str) -> Option<ParsedImage> {
             src,
             alt,
             width,
+            height,
             align,
             x_percent,
             wrap,
@@ -698,6 +706,7 @@ pub fn parse_rich_blocks(markdown: &str) -> Vec<DocBlock> {
                     .or_else(|| meta.images.iter().find(|m| m.src == img.src && m.occ.is_none()))
             {
                 img.width = meta_img.w;
+                img.height = meta_img.h;
                 img.x_percent = meta_img.x.min(100);
                 img.wrap = if meta_img.wrap == "square" {
                     ImageWrap::Square
@@ -710,6 +719,7 @@ pub fn parse_rich_blocks(markdown: &str) -> Vec<DocBlock> {
                 src: img.src,
                 alt: img.alt,
                 width: img.width,
+                height: img.height,
                 align: img.align,
                 x_percent: img.x_percent,
                 wrap: img.wrap,
@@ -1334,6 +1344,7 @@ fn normalize_legacy_to_meta(raw: &str) -> (String, FolioMeta) {
                 src: img.src,
                 occ: Some(occ),
                 w: img.width,
+                h: img.height,
                 x: img.x_percent.min(100),
                 wrap: wrap_str.to_owned(),
             });
@@ -1618,6 +1629,7 @@ pub fn insert_image_at(raw: &str, target_byte: usize, image_markup: &str) -> (St
             src: img.src,
             occ: None,
             w: img.width,
+            h: img.height,
             x: img.x_percent.min(100),
             wrap: wrap_str.to_owned(),
         };
@@ -1783,6 +1795,18 @@ pub fn update_image_attrs(
     raw: &str,
     image_raw_range: Range<usize>,
     width: Option<u32>,
+    align: ImageAlign,
+    x_percent: u8,
+    wrap: ImageWrap,
+) -> (String, Range<usize>) {
+    update_image_attrs_with_height(raw, image_raw_range, width, None, align, x_percent, wrap)
+}
+
+pub fn update_image_attrs_with_height(
+    raw: &str,
+    image_raw_range: Range<usize>,
+    width: Option<u32>,
+    height: Option<u32>,
     _align: ImageAlign,
     x_percent: u8,
     wrap: ImageWrap,
@@ -1813,6 +1837,7 @@ pub fn update_image_attrs(
         src: img.src,
         occ: Some(occ),
         w: width,
+        h: height,
         x: x_percent.min(100),
         wrap: wrap_str.to_owned(),
     };
@@ -2326,6 +2351,37 @@ mod tests {
         let (after_rm, rm_cur) = remove_image_anchor(&with_layout, img_rng);
         assert_eq!(rm_cur, 0);
         assert_eq!(after_rm, "hello");
+    }
+
+    #[test]
+    fn memory_image_height_persists_in_folio_meta_and_legacy_tags() {
+        let with_img = "![pic](assets/p.png)\n\nhello";
+        let (updated, _) = update_image_attrs_with_height(
+            with_img,
+            0..20,
+            Some(340),
+            Some(420),
+            ImageAlign::Center,
+            60,
+            ImageWrap::Square,
+        );
+        let blocks = parse_rich_blocks(&updated);
+        let DocBlock::Image { width, height, x_percent, wrap, .. } = &blocks[0] else {
+            panic!("expected image");
+        };
+        assert_eq!(*width, Some(340));
+        assert_eq!(*height, Some(420));
+        assert_eq!(*x_percent, 60);
+        assert_eq!(*wrap, ImageWrap::Square);
+
+        // Legacy <img height="..." /> normalizes cleanly too.
+        let legacy = "<img src=\"assets/p.png\" alt=\"p\" width=\"280\" height=\"360\" data-wrap=\"square\" />";
+        let legacy_blocks = parse_rich_blocks(legacy);
+        let DocBlock::Image { width, height, .. } = &legacy_blocks[0] else {
+            panic!("expected image");
+        };
+        assert_eq!(*width, Some(280));
+        assert_eq!(*height, Some(360));
     }
 
     #[test]

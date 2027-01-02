@@ -69,18 +69,22 @@ data class StylePatch(
 class ActiveTypingStyle(
     initial: RichStyle = RichStyle(),
     hasExplicitOverride: Boolean = false,
+    isArmed: Boolean = false,
 ) {
     var style: RichStyle = initial
+        private set
+    var isArmed: Boolean = isArmed
         private set
 
     var hasExplicitOverride: Boolean = hasExplicitOverride
         private set
 
-    fun copy(): ActiveTypingStyle = ActiveTypingStyle(style, hasExplicitOverride)
+    fun copy(): ActiveTypingStyle = ActiveTypingStyle(style, hasExplicitOverride, isArmed)
 
     fun restoreFrom(other: ActiveTypingStyle) {
         style = other.style
         hasExplicitOverride = other.hasExplicitOverride
+        isArmed = other.isArmed
     }
 
     fun promoteOverrideIfStyled() {
@@ -92,9 +96,11 @@ class ActiveTypingStyle(
     fun syncFrom(next: RichStyle) {
         style = next
         hasExplicitOverride = false
+        isArmed = false
     }
 
     fun syncOnCursorMove(spanStyleAtCursor: RichStyle) {
+        if (isArmed) return
         if (!spanStyleAtCursor.isEmpty) {
             style = spanStyleAtCursor
             hasExplicitOverride = false
@@ -106,11 +112,17 @@ class ActiveTypingStyle(
     fun applyPatch(patch: StylePatch) {
         style = style.merge(patch)
         hasExplicitOverride = true
+        isArmed = true
     }
 
-    fun clear() {
+    fun clear(arm: Boolean = false) {
         style = RichStyle()
         hasExplicitOverride = true
+        isArmed = arm
+    }
+
+    fun disarm() {
+        isArmed = false
     }
 
     fun shouldInsertStyled(spanStyleAtCursor: RichStyle): Boolean =

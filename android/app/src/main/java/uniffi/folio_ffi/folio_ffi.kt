@@ -777,9 +777,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_apply_text_edit_preserving_meta(
     ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_check_for_update(
+    ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_cleanup_discarded_note_assets(
+    ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_clear_app_lock_pin(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_clear_inline_style(
+    ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_compute_memory_resize(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_config(
     ): Int
@@ -806,6 +812,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_folio_ffi_checksum_method_folioengine_discard_empty_journal(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_disconnect(
+    ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_download_update(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_empty_trash(
     ): Int
@@ -863,6 +871,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_periodic_sync_step(
     ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_purge_expired_history(
+    ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_purge_expired_trash(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_query_note_list(
@@ -900,6 +910,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_folio_ffi_checksum_method_folioengine_set_dark_mode(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_set_editor_defaults(
+    ): Int
+    external fun uniffi_folio_ffi_checksum_method_folioengine_set_update_preferences(
     ): Int
     external fun uniffi_folio_ffi_checksum_method_folioengine_shift_week(
     ): Int
@@ -981,9 +993,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_apply_text_edit_preserving_meta(`ptr`: Long,`text`: RustBuffer.ByValue,`startUtf16`: Int,`endUtf16`: Int,`inserted`: RustBuffer.ByValue,`style`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_folio_ffi_fn_method_folioengine_check_for_update(`ptr`: Long,`currentVersion`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_folio_ffi_fn_method_folioengine_cleanup_discarded_note_assets(`ptr`: Long,`rawText`: RustBuffer.ByValue,`notePath`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Int
     external fun uniffi_folio_ffi_fn_method_folioengine_clear_app_lock_pin(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_clear_inline_style(`ptr`: Long,`text`: RustBuffer.ByValue,`startUtf16`: Int,`endUtf16`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_folio_ffi_fn_method_folioengine_compute_memory_resize(`ptr`: Long,`handle`: RustBuffer.ByValue,`startWidth`: Float,`startHeight`: Float,`startHasCustomHeight`: Byte,`dx`: Float,`dy`: Float,`maxWidth`: Float,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_config(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1011,6 +1029,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_folio_ffi_fn_method_folioengine_disconnect(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_folio_ffi_fn_method_folioengine_download_update(`ptr`: Long,`info`: RustBuffer.ByValue,`destDir`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_empty_trash(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun uniffi_folio_ffi_fn_method_folioengine_export_note_html(`ptr`: Long,`text`: RustBuffer.ByValue,`title`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1067,6 +1087,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_periodic_sync_step(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_folio_ffi_fn_method_folioengine_purge_expired_history(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Int
     external fun uniffi_folio_ffi_fn_method_folioengine_purge_expired_trash(`ptr`: Long,uniffi_out_err: Pointer, 
     ): Int
     external fun uniffi_folio_ffi_fn_method_folioengine_query_note_list(`ptr`: Long,`filter`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -1105,6 +1127,8 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_folio_ffi_fn_method_folioengine_set_editor_defaults(`ptr`: Long,`fontFamily`: RustBuffer.ByValue,`fontSize`: RustBuffer.ByValue,`textColor`: RustBuffer.ByValue,`clearTextColor`: Byte,`accentColor`: RustBuffer.ByValue,`clearAccentColor`: Byte,`defaultHighlightColor`: RustBuffer.ByValue,`clearDefaultHighlightColor`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_folio_ffi_fn_method_folioengine_set_update_preferences(`ptr`: Long,`checkUpdatesOnStartup`: RustBuffer.ByValue,`startupPromptAnswered`: RustBuffer.ByValue,`launchOnStartup`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_shift_week(`ptr`: Long,`isoDate`: RustBuffer.ByValue,`deltaWeeks`: Int,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_snooze_note_reminder(`ptr`: Long,`path`: RustBuffer.ByValue,`minutes`: Int,uniffi_out_err: Pointer, 
@@ -1127,7 +1151,7 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_update_app_lock_settings(`ptr`: Long,`enabled`: Byte,`idleLockMinutes`: Int,`allowBiometric`: Byte,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
-    external fun uniffi_folio_ffi_fn_method_folioengine_update_image_attrs(`ptr`: Long,`text`: RustBuffer.ByValue,`startUtf16`: Int,`endUtf16`: Int,`width`: RustBuffer.ByValue,`align`: RustBuffer.ByValue,`xPercent`: Byte,`wrap`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    external fun uniffi_folio_ffi_fn_method_folioengine_update_image_attrs(`ptr`: Long,`text`: RustBuffer.ByValue,`startUtf16`: Int,`endUtf16`: Int,`width`: RustBuffer.ByValue,`height`: RustBuffer.ByValue,`align`: RustBuffer.ByValue,`xPercent`: Byte,`wrap`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_folio_ffi_fn_method_folioengine_update_note_metadata_at_path(`ptr`: Long,`path`: RustBuffer.ByValue,`patch`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1275,10 +1299,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_apply_text_edit_preserving_meta() and 0xFFFF) != 30339) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_check_for_update() and 0xFFFF) != 1606) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_cleanup_discarded_note_assets() and 0xFFFF) != 10540) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_clear_app_lock_pin() and 0xFFFF) != 176) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_clear_inline_style() and 0xFFFF) != 49790) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_compute_memory_resize() and 0xFFFF) != 26710) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_config() and 0xFFFF) != 44337) {
@@ -1318,6 +1351,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_disconnect() and 0xFFFF) != 7529) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_download_update() and 0xFFFF) != 7427) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_empty_trash() and 0xFFFF) != 47269) {
@@ -1404,6 +1440,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_periodic_sync_step() and 0xFFFF) != 2344) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_purge_expired_history() and 0xFFFF) != 37262) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_purge_expired_trash() and 0xFFFF) != 65191) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1461,6 +1500,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_set_editor_defaults() and 0xFFFF) != 25783) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_set_update_preferences() and 0xFFFF) != 51604) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_shift_week() and 0xFFFF) != 52258) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1494,7 +1536,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_update_app_lock_settings() and 0xFFFF) != 5725) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_update_image_attrs() and 0xFFFF) != 32854) {
+    if ((lib.uniffi_folio_ffi_checksum_method_folioengine_update_image_attrs() and 0xFFFF) != 37661) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_folio_ffi_checksum_method_folioengine_update_note_metadata_at_path() and 0xFFFF) != 10258) {
@@ -2038,9 +2080,15 @@ public interface FolioEngineInterface {
     
     fun `applyTextEditPreservingMeta`(`text`: kotlin.String, `startUtf16`: kotlin.UInt, `endUtf16`: kotlin.UInt, `inserted`: kotlin.String, `style`: FolioInlineStyle?): FolioTextEdit
     
+    fun `checkForUpdate`(`currentVersion`: kotlin.String): FolioUpdateInfo?
+    
+    fun `cleanupDiscardedNoteAssets`(`rawText`: kotlin.String, `notePath`: kotlin.String?): kotlin.UInt
+    
     fun `clearAppLockPin`(): FolioAppLockStatus
     
     fun `clearInlineStyle`(`text`: kotlin.String, `startUtf16`: kotlin.UInt, `endUtf16`: kotlin.UInt): FolioTextEdit
+    
+    fun `computeMemoryResize`(`handle`: FolioImageResizeHandle, `startWidth`: kotlin.Float, `startHeight`: kotlin.Float, `startHasCustomHeight`: kotlin.Boolean, `dx`: kotlin.Float, `dy`: kotlin.Float, `maxWidth`: kotlin.Float): FolioImageDimensions
     
     fun `config`(): FolioConfig
     
@@ -2067,6 +2115,8 @@ public interface FolioEngineInterface {
     fun `discardEmptyJournal`(`isoDate`: kotlin.String): kotlin.Boolean
     
     fun `disconnect`()
+    
+    fun `downloadUpdate`(`info`: FolioUpdateInfo, `destDir`: kotlin.String): FolioDownloadedUpdate
     
     fun `emptyTrash`(): kotlin.UInt
     
@@ -2124,6 +2174,8 @@ public interface FolioEngineInterface {
     
     fun `periodicSyncStep`(): FolioSyncReport?
     
+    fun `purgeExpiredHistory`(): kotlin.UInt
+    
     fun `purgeExpiredTrash`(): kotlin.UInt
     
     fun `queryNoteList`(`filter`: FolioNoteListFilter): List<FolioNoteCard>
@@ -2162,6 +2214,8 @@ public interface FolioEngineInterface {
     
     fun `setEditorDefaults`(`fontFamily`: kotlin.String?, `fontSize`: kotlin.Float?, `textColor`: kotlin.String?, `clearTextColor`: kotlin.Boolean, `accentColor`: kotlin.String?, `clearAccentColor`: kotlin.Boolean, `defaultHighlightColor`: kotlin.String?, `clearDefaultHighlightColor`: kotlin.Boolean): FolioConfig
     
+    fun `setUpdatePreferences`(`checkUpdatesOnStartup`: kotlin.Boolean?, `startupPromptAnswered`: kotlin.Boolean?, `launchOnStartup`: kotlin.Boolean?): FolioConfig
+    
     fun `shiftWeek`(`isoDate`: kotlin.String, `deltaWeeks`: kotlin.Int): kotlin.String
     
     fun `snoozeNoteReminder`(`path`: kotlin.String, `minutes`: kotlin.UInt): kotlin.String
@@ -2184,7 +2238,7 @@ public interface FolioEngineInterface {
     
     fun `updateAppLockSettings`(`enabled`: kotlin.Boolean, `idleLockMinutes`: kotlin.UInt, `allowBiometric`: kotlin.Boolean): FolioAppLockStatus
     
-    fun `updateImageAttrs`(`text`: kotlin.String, `startUtf16`: kotlin.UInt, `endUtf16`: kotlin.UInt, `width`: kotlin.UInt?, `align`: FolioImageAlign, `xPercent`: kotlin.UByte, `wrap`: FolioImageWrap): FolioTextEdit
+    fun `updateImageAttrs`(`text`: kotlin.String, `startUtf16`: kotlin.UInt, `endUtf16`: kotlin.UInt, `width`: kotlin.UInt?, `height`: kotlin.UInt?, `align`: FolioImageAlign, `xPercent`: kotlin.UByte, `wrap`: FolioImageWrap): FolioTextEdit
     
     fun `updateNoteMetadataAtPath`(`path`: kotlin.String, `patch`: FolioNoteMetadataPatch): FolioNoteMetadata
     
@@ -2395,6 +2449,37 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     
 
     
+    @Throws(FolioFfiException::class)override fun `checkForUpdate`(`currentVersion`: kotlin.String): FolioUpdateInfo? {
+            return FfiConverterOptionalTypeFolioUpdateInfo.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FolioFfiException) { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_check_for_update(
+        it,
+        
+        FfiConverterString.lower(`currentVersion`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FolioFfiException::class)override fun `cleanupDiscardedNoteAssets`(`rawText`: kotlin.String, `notePath`: kotlin.String?): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FolioFfiException) { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_cleanup_discarded_note_assets(
+        it,
+        
+        FfiConverterString.lower(`rawText`),
+        FfiConverterOptionalString.lower(`notePath`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FolioFfiException::class)override fun `clearAppLockPin`(): FolioAppLockStatus {
             return FfiConverterTypeFolioAppLockStatus.lift(
     callWithHandle {
@@ -2418,6 +2503,26 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
         FfiConverterString.lower(`text`),
         FfiConverterUInt.lower(`startUtf16`),
         FfiConverterUInt.lower(`endUtf16`),_status)
+}
+    }
+    )
+    }
+    
+
+    override fun `computeMemoryResize`(`handle`: FolioImageResizeHandle, `startWidth`: kotlin.Float, `startHeight`: kotlin.Float, `startHasCustomHeight`: kotlin.Boolean, `dx`: kotlin.Float, `dy`: kotlin.Float, `maxWidth`: kotlin.Float): FolioImageDimensions {
+            return FfiConverterTypeFolioImageDimensions.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_compute_memory_resize(
+        it,
+        
+        FfiConverterTypeFolioImageResizeHandle.lower(`handle`),
+        FfiConverterFloat.lower(`startWidth`),
+        FfiConverterFloat.lower(`startHeight`),
+        FfiConverterBoolean.lower(`startHasCustomHeight`),
+        FfiConverterFloat.lower(`dx`),
+        FfiConverterFloat.lower(`dy`),
+        FfiConverterFloat.lower(`maxWidth`),_status)
 }
     }
     )
@@ -2611,6 +2716,22 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
 }
     }
     
+    
+
+    
+    @Throws(FolioFfiException::class)override fun `downloadUpdate`(`info`: FolioUpdateInfo, `destDir`: kotlin.String): FolioDownloadedUpdate {
+            return FfiConverterTypeFolioDownloadedUpdate.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FolioFfiException) { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_download_update(
+        it,
+        
+        FfiConverterTypeFolioUpdateInfo.lower(`info`),
+        FfiConverterString.lower(`destDir`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -3029,6 +3150,20 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     
 
     
+    @Throws(FolioFfiException::class)override fun `purgeExpiredHistory`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FolioFfiException) { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_purge_expired_history(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FolioFfiException::class)override fun `purgeExpiredTrash`(): kotlin.UInt {
             return FfiConverterUInt.lift(
     callWithHandle {
@@ -3333,6 +3468,23 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     
 
     
+    @Throws(FolioFfiException::class)override fun `setUpdatePreferences`(`checkUpdatesOnStartup`: kotlin.Boolean?, `startupPromptAnswered`: kotlin.Boolean?, `launchOnStartup`: kotlin.Boolean?): FolioConfig {
+            return FfiConverterTypeFolioConfig.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FolioFfiException) { _status ->
+    UniffiLib.uniffi_folio_ffi_fn_method_folioengine_set_update_preferences(
+        it,
+        
+        FfiConverterOptionalBoolean.lower(`checkUpdatesOnStartup`),
+        FfiConverterOptionalBoolean.lower(`startupPromptAnswered`),
+        FfiConverterOptionalBoolean.lower(`launchOnStartup`),_status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(FolioFfiException::class)override fun `shiftWeek`(`isoDate`: kotlin.String, `deltaWeeks`: kotlin.Int): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
@@ -3502,7 +3654,7 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
     }
     
 
-    override fun `updateImageAttrs`(`text`: kotlin.String, `startUtf16`: kotlin.UInt, `endUtf16`: kotlin.UInt, `width`: kotlin.UInt?, `align`: FolioImageAlign, `xPercent`: kotlin.UByte, `wrap`: FolioImageWrap): FolioTextEdit {
+    override fun `updateImageAttrs`(`text`: kotlin.String, `startUtf16`: kotlin.UInt, `endUtf16`: kotlin.UInt, `width`: kotlin.UInt?, `height`: kotlin.UInt?, `align`: FolioImageAlign, `xPercent`: kotlin.UByte, `wrap`: FolioImageWrap): FolioTextEdit {
             return FfiConverterTypeFolioTextEdit.lift(
     callWithHandle {
     uniffiRustCall() { _status ->
@@ -3513,6 +3665,7 @@ open class FolioEngine: Disposable, AutoCloseable, FolioEngineInterface
         FfiConverterUInt.lower(`startUtf16`),
         FfiConverterUInt.lower(`endUtf16`),
         FfiConverterOptionalUInt.lower(`width`),
+        FfiConverterOptionalUInt.lower(`height`),
         FfiConverterTypeFolioImageAlign.lower(`align`),
         FfiConverterUByte.lower(`xPercent`),
         FfiConverterTypeFolioImageWrap.lower(`wrap`),_status)
@@ -3805,6 +3958,12 @@ data class FolioConfig (
     var `authMode`: FolioAuthMode?
     , 
     var `favoriteCategories`: List<FolioFavoriteCategory>
+    , 
+    var `checkUpdatesOnStartup`: kotlin.Boolean
+    , 
+    var `startupPromptAnswered`: kotlin.Boolean
+    , 
+    var `launchOnStartup`: kotlin.Boolean
     
 ){
     
@@ -3834,6 +3993,9 @@ public object FfiConverterTypeFolioConfig: FfiConverterRustBuffer<FolioConfig> {
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeFolioAuthMode.read(buf),
             FfiConverterSequenceTypeFolioFavoriteCategory.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -3850,7 +4012,10 @@ public object FfiConverterTypeFolioConfig: FfiConverterRustBuffer<FolioConfig> {
             FfiConverterString.allocationSize(value.`repoName`) +
             FfiConverterOptionalString.allocationSize(value.`githubUsername`) +
             FfiConverterOptionalTypeFolioAuthMode.allocationSize(value.`authMode`) +
-            FfiConverterSequenceTypeFolioFavoriteCategory.allocationSize(value.`favoriteCategories`)
+            FfiConverterSequenceTypeFolioFavoriteCategory.allocationSize(value.`favoriteCategories`) +
+            FfiConverterBoolean.allocationSize(value.`checkUpdatesOnStartup`) +
+            FfiConverterBoolean.allocationSize(value.`startupPromptAnswered`) +
+            FfiConverterBoolean.allocationSize(value.`launchOnStartup`)
     )
 
     override fun write(value: FolioConfig, buf: ByteBuffer) {
@@ -3867,6 +4032,9 @@ public object FfiConverterTypeFolioConfig: FfiConverterRustBuffer<FolioConfig> {
             FfiConverterOptionalString.write(value.`githubUsername`, buf)
             FfiConverterOptionalTypeFolioAuthMode.write(value.`authMode`, buf)
             FfiConverterSequenceTypeFolioFavoriteCategory.write(value.`favoriteCategories`, buf)
+            FfiConverterBoolean.write(value.`checkUpdatesOnStartup`, buf)
+            FfiConverterBoolean.write(value.`startupPromptAnswered`, buf)
+            FfiConverterBoolean.write(value.`launchOnStartup`, buf)
     }
 }
 
@@ -4059,6 +4227,49 @@ public object FfiConverterTypeFolioDiffLine: FfiConverterRustBuffer<FolioDiffLin
             FfiConverterOptionalUInt.write(value.`oldLine`, buf)
             FfiConverterOptionalUInt.write(value.`newLine`, buf)
             FfiConverterString.write(value.`text`, buf)
+    }
+}
+
+
+
+data class FolioDownloadedUpdate (
+    var `path`: kotlin.String
+    , 
+    var `version`: kotlin.String
+    , 
+    var `assetName`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolioDownloadedUpdate: FfiConverterRustBuffer<FolioDownloadedUpdate> {
+    override fun read(buf: ByteBuffer): FolioDownloadedUpdate {
+        return FolioDownloadedUpdate(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FolioDownloadedUpdate) = (
+            FfiConverterString.allocationSize(value.`path`) +
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`assetName`)
+    )
+
+    override fun write(value: FolioDownloadedUpdate, buf: ByteBuffer) {
+            FfiConverterString.write(value.`path`, buf)
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`assetName`, buf)
     }
 }
 
@@ -4347,6 +4558,44 @@ public object FfiConverterTypeFolioHistoryRevision: FfiConverterRustBuffer<Folio
             FfiConverterULong.write(value.`createdAtEpochSecs`, buf)
             FfiConverterUInt.write(value.`byteLen`, buf)
             FfiConverterString.write(value.`summary`, buf)
+    }
+}
+
+
+
+data class FolioImageDimensions (
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolioImageDimensions: FfiConverterRustBuffer<FolioImageDimensions> {
+    override fun read(buf: ByteBuffer): FolioImageDimensions {
+        return FolioImageDimensions(
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FolioImageDimensions) = (
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterOptionalUInt.allocationSize(value.`height`)
+    )
+
+    override fun write(value: FolioImageDimensions, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterOptionalUInt.write(value.`height`, buf)
     }
 }
 
@@ -5453,6 +5702,8 @@ data class FolioRichBlock (
     , 
     var `width`: kotlin.UInt?
     , 
+    var `height`: kotlin.UInt?
+    , 
     var `align`: FolioImageAlign?
     , 
     var `xPercent`: kotlin.UByte
@@ -5481,6 +5732,7 @@ public object FfiConverterTypeFolioRichBlock: FfiConverterRustBuffer<FolioRichBl
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalUInt.read(buf),
             FfiConverterOptionalTypeFolioImageAlign.read(buf),
             FfiConverterUByte.read(buf),
             FfiConverterOptionalTypeFolioImageWrap.read(buf),
@@ -5495,6 +5747,7 @@ public object FfiConverterTypeFolioRichBlock: FfiConverterRustBuffer<FolioRichBl
             FfiConverterOptionalString.allocationSize(value.`src`) +
             FfiConverterOptionalString.allocationSize(value.`alt`) +
             FfiConverterOptionalUInt.allocationSize(value.`width`) +
+            FfiConverterOptionalUInt.allocationSize(value.`height`) +
             FfiConverterOptionalTypeFolioImageAlign.allocationSize(value.`align`) +
             FfiConverterUByte.allocationSize(value.`xPercent`) +
             FfiConverterOptionalTypeFolioImageWrap.allocationSize(value.`wrap`)
@@ -5508,6 +5761,7 @@ public object FfiConverterTypeFolioRichBlock: FfiConverterRustBuffer<FolioRichBl
             FfiConverterOptionalString.write(value.`src`, buf)
             FfiConverterOptionalString.write(value.`alt`, buf)
             FfiConverterOptionalUInt.write(value.`width`, buf)
+            FfiConverterOptionalUInt.write(value.`height`, buf)
             FfiConverterOptionalTypeFolioImageAlign.write(value.`align`, buf)
             FfiConverterUByte.write(value.`xPercent`, buf)
             FfiConverterOptionalTypeFolioImageWrap.write(value.`wrap`, buf)
@@ -6172,6 +6426,59 @@ public object FfiConverterTypeFolioTrashItem: FfiConverterRustBuffer<FolioTrashI
 
 
 
+data class FolioUpdateInfo (
+    var `version`: kotlin.String
+    , 
+    var `tag`: kotlin.String
+    , 
+    var `assetName`: kotlin.String
+    , 
+    var `assetUrl`: kotlin.String
+    , 
+    var `checksumUrl`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolioUpdateInfo: FfiConverterRustBuffer<FolioUpdateInfo> {
+    override fun read(buf: ByteBuffer): FolioUpdateInfo {
+        return FolioUpdateInfo(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FolioUpdateInfo) = (
+            FfiConverterString.allocationSize(value.`version`) +
+            FfiConverterString.allocationSize(value.`tag`) +
+            FfiConverterString.allocationSize(value.`assetName`) +
+            FfiConverterString.allocationSize(value.`assetUrl`) +
+            FfiConverterOptionalString.allocationSize(value.`checksumUrl`)
+    )
+
+    override fun write(value: FolioUpdateInfo, buf: ByteBuffer) {
+            FfiConverterString.write(value.`version`, buf)
+            FfiConverterString.write(value.`tag`, buf)
+            FfiConverterString.write(value.`assetName`, buf)
+            FfiConverterString.write(value.`assetUrl`, buf)
+            FfiConverterOptionalString.write(value.`checksumUrl`, buf)
+    }
+}
+
+
+
 data class FolioWeatherMoodSummary (
     var `weather`: kotlin.String
     , 
@@ -6623,6 +6930,14 @@ sealed class FolioFfiException: kotlin.Exception() {
             get() = "detail=${ `detail` }"
     }
     
+    class Update(
+        
+        val `detail`: kotlin.String
+        ) : FolioFfiException() {
+        override val message
+            get() = "detail=${ `detail` }"
+    }
+    
 
     
 
@@ -6660,6 +6975,9 @@ public object FfiConverterTypeFolioFfiError : FfiConverterRustBuffer<FolioFfiExc
             6 -> FolioFfiException.Io(
                 FfiConverterString.read(buf),
                 )
+            7 -> FolioFfiException.Update(
+                FfiConverterString.read(buf),
+                )
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -6692,6 +7010,11 @@ public object FfiConverterTypeFolioFfiError : FfiConverterRustBuffer<FolioFfiExc
                 + FfiConverterString.allocationSize(value.`detail`)
             )
             is FolioFfiException.Io -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+                + FfiConverterString.allocationSize(value.`detail`)
+            )
+            is FolioFfiException.Update -> (
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterString.allocationSize(value.`detail`)
@@ -6731,6 +7054,11 @@ public object FfiConverterTypeFolioFfiError : FfiConverterRustBuffer<FolioFfiExc
                 FfiConverterString.write(value.`detail`, buf)
                 Unit
             }
+            is FolioFfiException.Update -> {
+                buf.putInt(7)
+                FfiConverterString.write(value.`detail`, buf)
+                Unit
+            }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 
@@ -6765,6 +7093,46 @@ public object FfiConverterTypeFolioImageAlign: FfiConverterRustBuffer<FolioImage
     override fun allocationSize(value: FolioImageAlign) = 4UL
 
     override fun write(value: FolioImageAlign, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+
+enum class FolioImageResizeHandle {
+    
+    TOP,
+    BOTTOM,
+    LEFT,
+    RIGHT,
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_LEFT,
+    BOTTOM_RIGHT;
+
+    
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFolioImageResizeHandle: FfiConverterRustBuffer<FolioImageResizeHandle> {
+    override fun read(buf: ByteBuffer) = try {
+        FolioImageResizeHandle.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: FolioImageResizeHandle) = 4UL
+
+    override fun write(value: FolioImageResizeHandle, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
     }
 }
@@ -7730,6 +8098,38 @@ public object FfiConverterOptionalTypeFolioSyncReport: FfiConverterRustBuffer<Fo
         } else {
             buf.put(1)
             FfiConverterTypeFolioSyncReport.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeFolioUpdateInfo: FfiConverterRustBuffer<FolioUpdateInfo?> {
+    override fun read(buf: ByteBuffer): FolioUpdateInfo? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeFolioUpdateInfo.read(buf)
+    }
+
+    override fun allocationSize(value: FolioUpdateInfo?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeFolioUpdateInfo.allocationSize(value)
+        }
+    }
+
+    override fun write(value: FolioUpdateInfo?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeFolioUpdateInfo.write(value, buf)
         }
     }
 }

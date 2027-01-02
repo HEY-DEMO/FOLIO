@@ -1,10 +1,14 @@
 package app.folio.notes.ui.components
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,11 +31,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,12 +49,12 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,19 +65,31 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.folio.notes.ui.theme.FolioMotion
 import app.folio.notes.ui.theme.FolioPalette
+import app.folio.notes.ui.theme.FolioShapes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.folio_ffi.FolioDailyReminderConfig
 import uniffi.folio_ffi.FolioMemoryGalleryItem
 import uniffi.folio_ffi.FolioMoodInsights
 import java.io.File
+
+fun computeDistributionFillFraction(count: UInt, maxCount: UInt): Float =
+    if (count == 0u) {
+        0f
+    } else {
+        (count.toFloat() / maxCount.coerceAtLeast(1u).toFloat()).coerceIn(0.06f, 1f)
+    }
+
+fun computeZoomToggleTarget(currentScale: Float): Float =
+    if (currentScale > 1.2f) 1f else 2.2f
 
 private fun moodColor(score: UByte): Color = when (score.toInt()) {
     1 -> Color(0xFFEF4444)
@@ -88,15 +109,46 @@ private fun emojiForScore(score: UByte): String = when (score.toInt()) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+fun MoodInsightsScreen(
+    palette: FolioPalette,
+    windowDays: UInt?,
+    insights: FolioMoodInsights,
+    onSelectWindow: (UInt?) -> Unit,
+    onOpenNoteRel: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgCanvas)
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Mood Insights & Streaks",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textPrimary,
+        )
+
+        MoodInsightsBody(
+            palette = palette,
+            windowDays = windowDays,
+            insights = insights,
+            onSelectWindow = onSelectWindow,
+            onOpenNoteRel = onOpenNoteRel,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun MoodInsightsDialog(
     palette: FolioPalette,
     windowDays: UInt?,
     insights: FolioMoodInsights,
-    dailyReminder: FolioDailyReminderConfig,
     onSelectWindow: (UInt?) -> Unit,
     onOpenNoteRel: (String) -> Unit,
-    onToggleDailyReminder: () -> Unit,
-    onCycleReminderHour: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss) {
@@ -130,6 +182,28 @@ fun MoodInsightsDialog(
                         Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textSecondary)
                     }
                 }
+
+                MoodInsightsBody(
+                    palette = palette,
+                    windowDays = windowDays,
+                    insights = insights,
+                    onSelectWindow = onSelectWindow,
+                    onOpenNoteRel = onOpenNoteRel,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MoodInsightsBody(
+    palette: FolioPalette,
+    windowDays: UInt?,
+    insights: FolioMoodInsights,
+    onSelectWindow: (UInt?) -> Unit,
+    onOpenNoteRel: (String) -> Unit,
+) {
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
@@ -168,10 +242,15 @@ fun MoodInsightsDialog(
                 }
 
                 Text("Mood Distribution", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
-                val maxBucket = (insights.distribution.maxOfOrNull { it.count.toInt() } ?: 1).coerceAtLeast(1)
+                val maxBucket = (insights.distribution.maxOfOrNull { it.count.toInt() } ?: 1).coerceAtLeast(1).toUInt()
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     insights.distribution.forEach { bucket ->
-                        val fraction = (bucket.count.toFloat() / maxBucket.toFloat()).coerceIn(0f, 1f)
+                        val targetFraction = computeDistributionFillFraction(bucket.count, maxBucket)
+                        val animatedFraction by animateFloatAsState(
+                            targetValue = targetFraction,
+                            animationSpec = FolioMotion.defaultSpatial(),
+                            label = "mood-bar-${bucket.score}",
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -183,12 +262,12 @@ fun MoodInsightsDialog(
                                     .weight(1f)
                                     .height(10.dp)
                                     .clip(RoundedCornerShape(5.dp))
-                                    .background(palette.bgCanvas),
+                                    .background(palette.bgCard),
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxHeight()
-                                        .fillMaxWidth(if (bucket.count > 0u) fraction.coerceAtLeast(0.06f) else 0f)
+                                        .fillMaxWidth(animatedFraction)
                                         .clip(RoundedCornerShape(5.dp))
                                         .background(moodColor(bucket.score)),
                                 )
@@ -248,28 +327,6 @@ fun MoodInsightsDialog(
                         }
                     }
                 }
-
-                HorizontalDivider(color = palette.borderHairline)
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Daily Journal Reminder", style = MaterialTheme.typography.bodySmall, color = palette.textPrimary)
-                        Text(
-                            text = "Tap time to cycle hour (%02d:%02d)".format(dailyReminder.hour.toInt(), dailyReminder.minute.toInt()),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accentPrimary,
-                            modifier = Modifier.clickable(onClick = onCycleReminderHour),
-                        )
-                    }
-                    Switch(checked = dailyReminder.enabled, onCheckedChange = { onToggleDailyReminder() })
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -281,9 +338,9 @@ private fun InsightStatTile(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = palette.bgCanvas,
-        border = BorderStroke(1.dp, palette.borderHairline),
+        shape = FolioShapes.CardShape,
+        color = palette.bgCard,
+        border = BorderStroke(1.dp, palette.borderSubtle),
     ) {
         Column(modifier = Modifier.padding(8.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
@@ -292,6 +349,7 @@ private fun InsightStatTile(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MemoryGalleryScreen(
     palette: FolioPalette,
@@ -304,8 +362,11 @@ fun MemoryGalleryScreen(
     onCloseLightbox: () -> Unit,
     onStepLightbox: (Int) -> Unit,
     onOpenParent: (FolioMemoryGalleryItem) -> Unit,
+    onShareImage: (FolioMemoryGalleryItem) -> Unit,
+    onSaveImage: (FolioMemoryGalleryItem) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var tileMenuIndex by remember(items, filter) { mutableStateOf<Int?>(null) }
     val filtered = remember(items, filter) {
         val needle = filter.trim().lowercase()
         if (needle.isEmpty()) items else items.filter {
@@ -365,47 +426,86 @@ fun MemoryGalleryScreen(
                     val bmp by produceState<ImageBitmap?>(initialValue = null, item.imagePath) {
                         value = withContext(Dispatchers.IO) { decodeSampledBitmap(item.imagePath, 420) }
                     }
-                    Surface(
-                        onClick = { onOpenLightbox(index) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = palette.bgChrome,
-                        border = BorderStroke(1.dp, palette.borderHairline),
-                    ) {
-                        Column {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(130.dp)
-                                    .background(palette.bgCanvas),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp!!,
-                                        contentDescription = item.alt,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
+                    Box {
+                        Surface(
+                            shape = FolioShapes.FeedCardShape,
+                            color = palette.bgCard,
+                            border = BorderStroke(1.dp, palette.borderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(FolioShapes.FeedCardShape)
+                                .combinedClickable(
+                                    onClick = { onOpenLightbox(index) },
+                                    onLongClick = { tileMenuIndex = index },
+                                ),
+                        ) {
+                            Column {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(130.dp)
+                                        .background(palette.bgCanvas),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (bmp != null) {
+                                        Image(
+                                            bitmap = bmp!!,
+                                            contentDescription = item.alt,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text("Loading…", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    Text(
+                                        text = item.alt,
+                                        color = palette.textPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                } else {
-                                    Text("Loading…", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
+                                    Text(
+                                        text = item.journalDate ?: item.parentTitle ?: "Unlinked asset",
+                                        color = palette.textMuted,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                Text(
-                                    text = item.alt,
-                                    color = palette.textPrimary,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = item.journalDate ?: item.parentTitle ?: "Unlinked asset",
-                                    color = palette.textMuted,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                        }
+                        DropdownMenu(
+                            expanded = tileMenuIndex == index,
+                            onDismissRequest = { tileMenuIndex = null },
+                        ) {
+                            if (item.parentPath != null) {
+                                DropdownMenuItem(
+                                    text = { Text(galleryParentActionLabel(item)) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        tileMenuIndex = null
+                                        onOpenParent(item)
+                                    },
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("Share Image") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                onClick = {
+                                    tileMenuIndex = null
+                                    onShareImage(item)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Save to Device") },
+                                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                onClick = {
+                                    tileMenuIndex = null
+                                    onSaveImage(item)
+                                },
+                            )
                         }
                     }
                 }
@@ -427,8 +527,8 @@ fun MemoryGalleryScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(16.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = palette.bgChrome,
+                shape = FolioShapes.FeedCardShape,
+                color = palette.bgElevated,
             ) {
                 Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                     Row(
@@ -441,19 +541,51 @@ fun MemoryGalleryScreen(
                             Text(activeItem.journalDate ?: activeItem.parentTitle ?: "Unlinked asset", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
                         }
                         Row {
-                            IconButton(onClick = { zoomScale = if (zoomScale > 1.2f) 1f else 2f }) {
+                            IconButton(onClick = { zoomScale = computeZoomToggleTarget(zoomScale) }) {
                                 Icon(Icons.Rounded.ZoomIn, contentDescription = "Toggle zoom", tint = palette.textPrimary)
-                            }
-                            if (activeItem.parentPath != null) {
-                                IconButton(onClick = { onOpenParent(activeItem) }) {
-                                    Icon(Icons.Rounded.OpenInNew, contentDescription = "Open parent", tint = palette.accentPrimary)
-                                }
                             }
                             IconButton(onClick = { onStepLightbox(-1) }) {
                                 Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous", tint = palette.textPrimary)
                             }
                             IconButton(onClick = { onStepLightbox(1) }) {
                                 Icon(Icons.Rounded.ChevronRight, contentDescription = "Next", tint = palette.textPrimary)
+                            }
+                            var lightboxMenuOpen by remember(activeItem.imagePath) { mutableStateOf(false) }
+                            Box {
+                                IconButton(onClick = { lightboxMenuOpen = true }) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Image actions", tint = palette.textPrimary)
+                                }
+                                DropdownMenu(
+                                    expanded = lightboxMenuOpen,
+                                    onDismissRequest = { lightboxMenuOpen = false },
+                                ) {
+                                    if (activeItem.parentPath != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(galleryParentActionLabel(activeItem)) },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
+                                            onClick = {
+                                                lightboxMenuOpen = false
+                                                onOpenParent(activeItem)
+                                            },
+                                        )
+                                    }
+                                    DropdownMenuItem(
+                                        text = { Text("Share Image") },
+                                        leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                        onClick = {
+                                            lightboxMenuOpen = false
+                                            onShareImage(activeItem)
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Save to Device") },
+                                        leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                        onClick = {
+                                            lightboxMenuOpen = false
+                                            onSaveImage(activeItem)
+                                        },
+                                    )
+                                }
                             }
                             IconButton(onClick = onCloseLightbox) {
                                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = palette.textPrimary)
@@ -464,8 +596,13 @@ fun MemoryGalleryScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.bgCanvas),
+                            .clip(FolioShapes.CardShape)
+                            .background(palette.bgCanvas)
+                            .pointerInput(activeItem.imagePath) {
+                                detectTransformGestures { _, _, zoom, _ ->
+                                    zoomScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (fullBmp != null) {
@@ -496,4 +633,15 @@ private fun decodeSampledBitmap(path: String, maxEdge: Int): ImageBitmap? {
     }
     val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
     return BitmapFactory.decodeFile(file.absolutePath, decodeOpts)?.asImageBitmap()
+}
+
+fun galleryParentActionLabel(item: FolioMemoryGalleryItem): String =
+    if (item.isJournal) "Open Journal" else "Open Note"
+
+fun galleryShareMimeType(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+    "jpg", "jpeg" -> "image/jpeg"
+    "webp" -> "image/webp"
+    "gif" -> "image/gif"
+    "png" -> "image/png"
+    else -> "image/*"
 }

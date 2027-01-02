@@ -2,7 +2,7 @@
 
 Cross-platform, file-first Markdown notepad & journal built on a shared Rust core (`crates/folio-core`), exposed natively to **Desktop (`src/ui/` GPUI)** and **Android (`crates/folio-ffi` UniFFI + Jetpack Compose)**.
 
-See [ADR 0010](../adr/0010-live-block-rich-markdown-pane-and-image-assets.md) and [ADR 0011](../adr/0011-three-pane-notesnook-shell-and-plain-markdown-metadata.md).
+See [ADR 0010](../adr/0010-live-block-rich-markdown-pane-and-image-assets.md), [ADR 0011](../adr/0011-three-pane-notesnook-shell-and-plain-markdown-metadata.md), [ADR 0012](../adr/0012-platform-native-desktop-and-android-ui-shells.md), [UI Guide](ui-guide.md), [Desktop UI Spec](desktop-ui-spec.md), [Android UI Spec](android-ui-spec.md), and [Redesign Slices](../plans/folio-new-look-slices.md).
 
 ---
 

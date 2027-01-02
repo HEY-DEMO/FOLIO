@@ -27,24 +27,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Archive
-import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Insights
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.MenuOpen
-import androidx.compose.material.icons.rounded.Notes
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material3.FilledTonalIconButton
@@ -90,7 +81,6 @@ fun SidebarDrawerContent(
     facets: FolioWorkspaceFacets,
     trashCount: Int,
     trashActive: Boolean,
-    appLockEnabled: Boolean,
     syncFolderPath: String,
     githubUsername: String?,
     syncStatus: FolioSyncStatus,
@@ -107,14 +97,9 @@ fun SidebarDrawerContent(
     onBack: () -> Unit,
     onForward: () -> Unit,
     onSearchChange: (String) -> Unit,
-    onOpenSyncModal: () -> Unit,
-    onOpenJournals: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSelectListScope: (FolioNoteListScope) -> Unit,
     onOpenTrash: () -> Unit,
-    onOpenInsights: () -> Unit,
-    onOpenMemories: () -> Unit,
-    onExportWorkspaceZip: () -> Unit,
-    onOpenAppLock: () -> Unit,
     onToggleFavorites: () -> Unit,
     onToggleFolders: () -> Unit,
     onOpenNote: (String) -> Unit,
@@ -128,7 +113,7 @@ fun SidebarDrawerContent(
         modifier = Modifier.width(308.dp),
         drawerContainerColor = palette.bgChrome,
         drawerContentColor = palette.textPrimary,
-        drawerShape = RoundedCornerShape(topEnd = 24.dp, bottomEnd = 24.dp),
+        drawerShape = RoundedCornerShape(topEnd = 28.dp, bottomEnd = 28.dp),
     ) {
         Column(
             modifier = Modifier
@@ -186,68 +171,10 @@ fun SidebarDrawerContent(
                 }
             }
 
-            // Account / GitHub Sync Card
-            val workspaceLabel = File(syncFolderPath).name.ifEmpty { "sync_repo" }
-            val dotColor = when (syncStatus) {
-                is FolioSyncStatus.Synced -> palette.accentPrimary
-                is FolioSyncStatus.OfflinePending, is FolioSyncStatus.PendingLocal -> palette.textPrimary
-                is FolioSyncStatus.Conflict, is FolioSyncStatus.Error -> palette.statusError
-                else -> palette.textMuted
-            }
-            val accountInitial = githubUsername?.firstOrNull()?.uppercase() ?: "?"
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenSyncModal),
-                shape = RoundedCornerShape(14.dp),
-                color = palette.bgTabActive,
-                border = BorderStroke(1.dp, palette.borderHairline),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(dotColor),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = githubUsername?.let { "@$it" } ?: "Not Connected",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = palette.textPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "Folder: $workspaceLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(palette.accentPrimary.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = accountInitial,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.accentPrimary,
-                        )
-                    }
-                }
-            }
-
             // Search bar + New regular note button
+            @Suppress("UNUSED_VARIABLE")
+            val ignoredSyncMeta = Triple(syncFolderPath, githubUsername, syncStatus)
+            val ignoredOpenSettings = onOpenSettings
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -294,7 +221,7 @@ fun SidebarDrawerContent(
                 }
             }
 
-            // Material 3 Navigation Items
+            // Trash entry (scope filters, insights, memories & settings live in top/bottom nav)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 val navColors = NavigationDrawerItemDefaults.colors(
                     selectedContainerColor = palette.accentPrimary.copy(alpha = 0.14f),
@@ -303,33 +230,6 @@ fun SidebarDrawerContent(
                     unselectedIconColor = palette.textSecondary,
                     selectedTextColor = palette.accentPrimary,
                     unselectedTextColor = palette.textPrimary,
-                )
-                NavigationDrawerItem(
-                    label = { Text("All Notes", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.Notes, contentDescription = null) },
-                    selected = false,
-                    onClick = { onSelectListScope(FolioNoteListScope.AllNotes) },
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Journals", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.CalendarMonth, contentDescription = null) },
-                    selected = journalsActive,
-                    onClick = onOpenJournals,
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Archive", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
-                    selected = false,
-                    onClick = { onSelectListScope(FolioNoteListScope.Archive) },
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
                 )
                 NavigationDrawerItem(
                     label = {
@@ -341,56 +241,6 @@ fun SidebarDrawerContent(
                     icon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null) },
                     selected = trashActive,
                     onClick = onOpenTrash,
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Mood Insights", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.Insights, contentDescription = null) },
-                    selected = false,
-                    onClick = onOpenInsights,
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Memory Gallery", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.PhotoLibrary, contentDescription = null) },
-                    selected = false,
-                    onClick = onOpenMemories,
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("Backup Workspace (.zip)", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                    selected = false,
-                    onClick = onExportWorkspaceZip,
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = { Text("GitHub Sync & Settings", style = MaterialTheme.typography.titleSmall) },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    selected = false,
-                    onClick = onOpenSyncModal,
-                    colors = navColors,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp),
-                )
-                NavigationDrawerItem(
-                    label = {
-                        Text(
-                            if (appLockEnabled) "App Lock (ON)" else "App Lock Security",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                    },
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = null) },
-                    selected = appLockEnabled,
-                    onClick = onOpenAppLock,
                     colors = navColors,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.height(46.dp),

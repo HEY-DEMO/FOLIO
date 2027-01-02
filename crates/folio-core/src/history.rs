@@ -1,13 +1,21 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::metadata::split_note_metadata;
 use crate::storage::error::StorageError;
 
-pub const MAX_REVISIONS_PER_NOTE: usize = 25;
+pub const HISTORY_RETENTION_DAYS: u64 = 30;
 const HISTORY_REL_DIR: &str = ".folio/history";
+
+fn current_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryRevision {
@@ -123,57 +131,12 @@ fn next_rev_id(dir: &Path, now_epoch_secs: u64) -> String {
     format!("{now_epoch_secs:012}-extra")
 }
 
-pub fn record_revision(
-    sync_folder: &Path,
-    rel_path: &str,
-    content: &str,
-    now_epoch_secs: u64,
-) -> Result<Option<HistoryRevision>, StorageError> {
-    let dir = note_history_dir(sync_folder, rel_path)?;
-    fs::create_dir_all(&dir)?;
-
-    let existing = list_revisions(sync_folder, rel_path)?;
-    if let Some(latest) = existing.first()
-        && let Ok(latest_content) = fs::read_to_string(dir.join(format!("{}.md", latest.rev_id)))
-        && latest_content == content
-    {
-        return Ok(None);
-    }
-
-    let rev_id = next_rev_id(&dir, now_epoch_secs);
-    let rev = HistoryRevision {
-        rev_id: rev_id.clone(),
-        created_at_epoch_secs: now_epoch_secs,
-        byte_len: content.len(),
-        summary: summarize_revision(content),
-    };
-    let meta_json = serde_json::to_string_pretty(&rev)
-        .map_err(|e| StorageError::Sync(format!("failed to serialize revision: {e}")))?;
-
-    fs::write(dir.join(format!("{rev_id}.md")), content)?;
-    fs::write(dir.join(format!("{rev_id}.json")), meta_json)?;
-
-    let mut all = list_revisions(sync_folder, rel_path)?;
-    if all.len() > MAX_REVISIONS_PER_NOTE {
-        for stale in all.drain(MAX_REVISIONS_PER_NOTE..) {
-            let _ = fs::remove_file(dir.join(format!("{}.md", stale.rev_id)));
-            let _ = fs::remove_file(dir.join(format!("{}.json", stale.rev_id)));
-        }
-    }
-
-    Ok(Some(rev))
-}
-
-pub fn list_revisions(
-    sync_folder: &Path,
-    rel_path: &str,
-) -> Result<Vec<HistoryRevision>, StorageError> {
-    let dir = note_history_dir(sync_folder, rel_path)?;
+fn read_dir_revisions(dir: &Path) -> Result<Vec<HistoryRevision>, StorageError> {
     if !dir.exists() {
         return Ok(Vec::new());
     }
     let mut revisions = Vec::new();
-    for entry in fs::read_dir(&dir)? {
+    for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
@@ -190,6 +153,111 @@ pub fn list_revisions(
             .then_with(|| b.rev_id.cmp(&a.rev_id))
     });
     Ok(revisions)
+}
+
+fn purge_expired_in_dir(
+    dir: &Path,
+    now_epoch_secs: u64,
+    retention_days: u64,
+) -> Result<usize, StorageError> {
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let max_age_secs = retention_days.saturating_mul(86_400);
+    let mut purged = 0usize;
+    let revisions = read_dir_revisions(dir)?;
+    let remaining_after = revisions.len();
+    for rev in revisions {
+        if now_epoch_secs.saturating_sub(rev.created_at_epoch_secs) >= max_age_secs {
+            let _ = fs::remove_file(dir.join(format!("{}.md", rev.rev_id)));
+            let _ = fs::remove_file(dir.join(format!("{}.json", rev.rev_id)));
+            purged += 1;
+        }
+    }
+    if purged > 0 && purged >= remaining_after {
+        let _ = fs::remove_dir(dir);
+    }
+    Ok(purged)
+}
+
+pub fn purge_expired_revisions(
+    sync_folder: &Path,
+    rel_path: &str,
+    now_epoch_secs: u64,
+    retention_days: u64,
+) -> Result<usize, StorageError> {
+    let dir = note_history_dir(sync_folder, rel_path)?;
+    purge_expired_in_dir(&dir, now_epoch_secs, retention_days)
+}
+
+pub fn purge_all_expired_history(
+    sync_folder: &Path,
+    now_epoch_secs: u64,
+    retention_days: u64,
+) -> Result<usize, StorageError> {
+    let root = sync_folder.join(HISTORY_REL_DIR);
+    if !root.exists() {
+        return Ok(0);
+    }
+    let mut total = 0usize;
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        if entry.path().is_dir() {
+            total += purge_expired_in_dir(&entry.path(), now_epoch_secs, retention_days)?;
+        }
+    }
+    Ok(total)
+}
+
+pub fn record_revision(
+    sync_folder: &Path,
+    rel_path: &str,
+    content: &str,
+    now_epoch_secs: u64,
+) -> Result<Option<HistoryRevision>, StorageError> {
+    let dir = note_history_dir(sync_folder, rel_path)?;
+    let _ = purge_expired_in_dir(&dir, now_epoch_secs, HISTORY_RETENTION_DAYS);
+
+    let existing = read_dir_revisions(&dir)?;
+    if let Some(latest) = existing.first()
+        && let Ok(latest_content) = fs::read_to_string(dir.join(format!("{}.md", latest.rev_id)))
+        && latest_content == content
+    {
+        return Ok(None);
+    }
+
+    fs::create_dir_all(&dir)?;
+    let rev_id = next_rev_id(&dir, now_epoch_secs);
+    let rev = HistoryRevision {
+        rev_id: rev_id.clone(),
+        created_at_epoch_secs: now_epoch_secs,
+        byte_len: content.len(),
+        summary: summarize_revision(content),
+    };
+    let meta_json = serde_json::to_string_pretty(&rev)
+        .map_err(|e| StorageError::Sync(format!("failed to serialize revision: {e}")))?;
+
+    fs::write(dir.join(format!("{rev_id}.md")), content)?;
+    fs::write(dir.join(format!("{rev_id}.json")), meta_json)?;
+
+    Ok(Some(rev))
+}
+
+pub fn list_revisions_with_now(
+    sync_folder: &Path,
+    rel_path: &str,
+    now_epoch_secs: u64,
+) -> Result<Vec<HistoryRevision>, StorageError> {
+    let dir = note_history_dir(sync_folder, rel_path)?;
+    let _ = purge_expired_in_dir(&dir, now_epoch_secs, HISTORY_RETENTION_DAYS);
+    read_dir_revisions(&dir)
+}
+
+pub fn list_revisions(
+    sync_folder: &Path,
+    rel_path: &str,
+) -> Result<Vec<HistoryRevision>, StorageError> {
+    list_revisions_with_now(sync_folder, rel_path, current_epoch_secs())
 }
 
 pub fn read_revision(
@@ -331,36 +399,66 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn records_deduplicates_and_caps_revisions_at_25() {
+    fn records_deduplicates_and_expires_revisions_per_note_after_30_days() {
         let dir = tempdir().unwrap();
         let sync = dir.path();
+        let t0 = 1_700_000_000u64;
 
-        let rev1 = record_revision(sync, "work/alpha.md", "# Alpha\nv1\n", 1_700_000_001)
+        let rev1 = record_revision(sync, "work/alpha.md", "# Alpha\nv1\n", t0)
             .unwrap()
             .expect("first snapshot should be saved");
-        assert_eq!(rev1.created_at_epoch_secs, 1_700_000_001);
+        assert_eq!(rev1.created_at_epoch_secs, t0);
 
         // Identical save must not create duplicate snapshot
-        let dup = record_revision(sync, "work/alpha.md", "# Alpha\nv1\n", 1_700_000_002).unwrap();
+        let dup = record_revision(sync, "work/alpha.md", "# Alpha\nv1\n", t0 + 1).unwrap();
         assert!(dup.is_none());
 
-        // Write 26 more distinct revisions -> total kept capped at 25 (newest retained)
-        for idx in 2..=27 {
+        // Write 30 distinct revisions within 20 days -> all 30 retained (no 25-count cap)
+        for idx in 2..=30 {
             let content = format!("# Alpha\nv{idx}\n");
-            record_revision(
-                sync,
-                "work/alpha.md",
-                &content,
-                1_700_000_000 + idx as u64,
-            )
-            .unwrap()
-            .expect("distinct snapshot should save");
+            record_revision(sync, "work/alpha.md", &content, t0 + (idx as u64) * 1_000)
+                .unwrap()
+                .expect("distinct snapshot should save");
         }
+        let note_dir = note_history_dir(sync, "work/alpha.md").unwrap();
+        assert_eq!(
+            list_revisions_with_now(sync, "work/alpha.md", t0 + 20 * 86_400)
+                .unwrap()
+                .len(),
+            30
+        );
 
-        let revs = list_revisions(sync, "work/alpha.md").unwrap();
-        assert_eq!(revs.len(), MAX_REVISIONS_PER_NOTE);
-        assert_eq!(revs[0].created_at_epoch_secs, 1_700_000_027);
-        assert_eq!(revs.last().unwrap().created_at_epoch_secs, 1_700_000_003);
+        // Record a separate note B created 25 days later
+        let t_b = t0 + 25 * 86_400;
+        record_revision(sync, "work/beta.md", "# Beta\nb1\n", t_b)
+            .unwrap()
+            .unwrap();
+
+        // At t0 + 30 days + 1s: alpha rev1 expires, alpha v2..v30 & beta remain
+        let now_30 = t0 + 30 * 86_400 + 1;
+        let remaining_alpha = list_revisions_with_now(sync, "work/alpha.md", now_30).unwrap();
+        assert_eq!(remaining_alpha.len(), 29);
+        assert!(!note_dir.join(format!("{}.md", rev1.rev_id)).exists());
+        assert!(!note_dir.join(format!("{}.json", rev1.rev_id)).exists());
+        assert_eq!(
+            list_revisions_with_now(sync, "work/beta.md", now_30)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // At t0 + 54 days: all of alpha expired, beta (at day 29) still retained;
+        // purge_all_expired_history cleans alpha independently without touching beta.
+        let now_54 = t0 + 54 * 86_400;
+        let purged_all = purge_all_expired_history(sync, now_54, HISTORY_RETENTION_DAYS).unwrap();
+        assert_eq!(purged_all, 29);
+        assert!(!note_dir.exists());
+        assert_eq!(
+            list_revisions_with_now(sync, "work/beta.md", now_54)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]

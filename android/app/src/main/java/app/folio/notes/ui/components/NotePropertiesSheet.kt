@@ -18,7 +18,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -29,7 +31,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.folio.notes.ui.theme.FolioPalette
+import app.folio.notes.ui.theme.FolioShapes
 import uniffi.folio_ffi.FolioDiffHunk
 import uniffi.folio_ffi.FolioDiffLineKind
 import uniffi.folio_ffi.FolioFavoriteCategory
@@ -56,6 +58,8 @@ import uniffi.folio_ffi.FolioNoteMetadataPatch
 import uniffi.folio_ffi.FolioNoteRelations
 import uniffi.folio_ffi.FolioTextStats
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -69,17 +73,13 @@ fun NotePropertiesSheet(
     metadata: FolioNoteMetadata,
     activeCategories: List<String>,
     allCategories: List<FolioFavoriteCategory>,
-    rawMode: Boolean,
     canMoveToTrash: Boolean,
-    isLockedOnDisk: Boolean = false,
-    isTempUnlocked: Boolean = false,
     relations: FolioNoteRelations,
     revisions: List<FolioHistoryRevision>,
     selectedRevisionId: String?,
     diffHunks: List<FolioDiffHunk>,
     onPatchMetadata: (FolioNoteMetadataPatch) -> Unit,
     onToggleFavoriteCategory: (String) -> Unit,
-    onToggleRawMode: () -> Unit,
     onMoveToTrash: () -> Unit,
     onOpenLinkedPath: (String) -> Unit,
     onSelectRevision: (String) -> Unit,
@@ -87,8 +87,6 @@ fun NotePropertiesSheet(
     onExportMarkdown: () -> Unit = {},
     onExportHtml: () -> Unit = {},
     onExportZip: () -> Unit = {},
-    onRequestLockNote: () -> Unit = {},
-    onRelockTempNote: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val categoryNames = (listOf("Default") + allCategories.map { it.name }).distinct()
@@ -99,7 +97,8 @@ fun NotePropertiesSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgChrome,
+        shape = FolioShapes.SheetShape,
+        containerColor = palette.bgElevated,
         contentColor = palette.textPrimary,
     ) {
         Column(
@@ -119,9 +118,9 @@ fun NotePropertiesSheet(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = palette.bgCanvas,
-                border = BorderStroke(1.dp, palette.borderHairline),
+                shape = FolioShapes.CardShape,
+                color = palette.bgCard,
+                border = BorderStroke(1.dp, palette.borderSubtle),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -299,6 +298,7 @@ fun NotePropertiesSheet(
             }
 
             // Reminder
+            val context = LocalContext.current
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -309,7 +309,7 @@ fun NotePropertiesSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(
                             onClick = {
-                                val tomorrow = java.time.LocalDate.now().plusDays(1).toString() + " 09:00"
+                                val tomorrow = LocalDate.now().plusDays(1).toString() + " 09:00"
                                 reminderInput = tomorrow
                                 onPatchMetadata(emptyMetadataPatch(reminder = tomorrow))
                             },
@@ -328,30 +328,64 @@ fun NotePropertiesSheet(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = reminderInput,
-                        onValueChange = { reminderInput = it },
-                        placeholder = { Text("YYYY-MM-DD HH:MM", color = palette.textMuted) },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        onClick = {
-                            val r = reminderInput.trim()
-                            onPatchMetadata(
-                                emptyMetadataPatch(
-                                    reminder = r.ifEmpty { null },
-                                    reminderClear = r.isEmpty(),
-                                ),
-                            )
+                Surface(
+                    shape = FolioShapes.CardShape,
+                    color = palette.bgCanvas,
+                    border = BorderStroke(
+                        1.dp,
+                        if (reminderInput.isNotBlank()) palette.accentPrimary else palette.borderHairline,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val parts = parseReminderPickerParts(reminderInput)
+                            android.app.DatePickerDialog(
+                                context,
+                                { _, y, mZero, d ->
+                                    android.app.TimePickerDialog(
+                                        context,
+                                        { _, h, min ->
+                                            val formatted = formatReminderPickerTimestamp(y, mZero + 1, d, h, min)
+                                            reminderInput = formatted
+                                            onPatchMetadata(emptyMetadataPatch(reminder = formatted))
+                                        },
+                                        parts.hour,
+                                        parts.minute,
+                                        true,
+                                    ).show()
+                                },
+                                parts.year,
+                                parts.month - 1,
+                                parts.day,
+                            ).show()
                         },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Set", color = palette.accentPrimary)
+                        Icon(
+                            imageVector = Icons.Rounded.CalendarMonth,
+                            contentDescription = "Pick reminder date and time",
+                            tint = if (reminderInput.isNotBlank()) palette.accentPrimary else palette.textMuted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = reminderInput.ifBlank { "Tap to pick date & time..." },
+                            color = if (reminderInput.isNotBlank()) palette.textPrimary else palette.textMuted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (reminderInput.isBlank()) "Pick" else "Change",
+                            color = palette.accentPrimary,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                     }
                 }
             }
@@ -381,21 +415,6 @@ fun NotePropertiesSheet(
 
             HorizontalDivider(color = palette.borderHairline)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Markdown Source Mode", color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium)
-                    Text("View & edit raw Markdown syntax", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
-                }
-                Switch(
-                    checked = rawMode,
-                    onCheckedChange = { onToggleRawMode() },
-                )
-            }
-
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Export Note", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
                 Row(
@@ -423,40 +442,6 @@ fun NotePropertiesSheet(
                             selectedContainerColor = palette.bgTabActive,
                             selectedLabelColor = palette.accentPrimary,
                         ),
-                    )
-                }
-            }
-
-            if (canMoveToTrash && !isLockedOnDisk) {
-                Surface(
-                    onClick = onRequestLockNote,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.bgCanvas,
-                    border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.45f)),
-                ) {
-                    Text(
-                        text = "🔒 Encrypt & Lock Note",
-                        color = palette.accentPrimary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
-                }
-            } else if (canMoveToTrash && isLockedOnDisk && isTempUnlocked) {
-                Surface(
-                    onClick = onRelockTempNote,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = palette.bgCanvas,
-                    border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.55f)),
-                ) {
-                    Text(
-                        text = "🔒 Lock Note View Again",
-                        color = palette.accentPrimary,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }
@@ -678,4 +663,53 @@ private fun emptyMetadataPatch(
     locationClear = locationClear,
     reminder = reminder,
     reminderClear = reminderClear,
+)
+
+data class ReminderPickerParts(
+    val year: Int,
+    val month: Int,
+    val day: Int,
+    val hour: Int,
+    val minute: Int,
+)
+
+fun parseReminderPickerParts(
+    raw: String?,
+    fallbackNow: LocalDateTime = LocalDateTime.now(),
+): ReminderPickerParts {
+    val clean = raw.orEmpty().trim()
+    if (clean.isNotEmpty()) {
+        val formatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+        val parsed = runCatching { LocalDateTime.parse(clean, formatter) }.getOrNull()
+        if (parsed != null) {
+            return ReminderPickerParts(
+                year = parsed.year,
+                month = parsed.monthValue,
+                day = parsed.dayOfMonth,
+                hour = parsed.hour,
+                minute = parsed.minute,
+            )
+        }
+    }
+    return ReminderPickerParts(
+        year = fallbackNow.year,
+        month = fallbackNow.monthValue,
+        day = fallbackNow.dayOfMonth,
+        hour = 9,
+        minute = 0,
+    )
+}
+
+fun formatReminderPickerTimestamp(
+    year: Int,
+    month: Int,
+    day: Int,
+    hour: Int,
+    minute: Int,
+): String = "%04d-%02d-%02d %02d:%02d".format(
+    year,
+    month.coerceIn(1, 12),
+    day.coerceIn(1, 31),
+    hour.coerceIn(0, 23),
+    minute.coerceIn(0, 59),
 )

@@ -158,7 +158,7 @@ fun PendingConfirmDialog(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SyncModalDialog(
+fun SyncModalBody(
     modal: SyncModalUi,
     palette: FolioPalette,
     onUpdate: ((SyncModalUi) -> SyncModalUi) -> Unit,
@@ -167,42 +167,31 @@ fun SyncModalDialog(
     onConnectPat: () -> Unit,
     onSyncNow: () -> Unit,
     onDisconnect: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
     var showPat by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = palette.bgChrome,
-        titleContentColor = palette.textPrimary,
-        textContentColor = palette.textSecondary,
-        shape = RoundedCornerShape(20.dp),
-        title = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = if (modal.isConnected) Icons.Rounded.CloudDone else Icons.Rounded.Key,
-                    contentDescription = null,
-                    tint = palette.accentPrimary,
-                )
-                Text("GitHub Private Sync", style = MaterialTheme.typography.titleMedium)
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                val folderLabel = File(modal.syncFolderPath).name.ifEmpty { "sync_repo" }
-                Text(
-                    text = "Local folder: $folderLabel",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textMuted,
-                )
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (modal.isConnected) Icons.Rounded.CloudDone else Icons.Rounded.Key,
+                contentDescription = null,
+                tint = palette.accentPrimary,
+                modifier = Modifier.size(20.dp),
+            )
+            Text("GitHub Private Sync", style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+        }
+        val folderLabel = File(modal.syncFolderPath).name.ifEmpty { "sync_repo" }
+        Text(
+            text = "Local folder: $folderLabel",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.textMuted,
+        )
 
                 if (modal.isConnected) {
                     Surface(
@@ -399,11 +388,4 @@ fun SyncModalDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = palette.textSecondary, style = MaterialTheme.typography.labelLarge)
-            }
-        },
-    )
-}
+        }

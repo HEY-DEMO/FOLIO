@@ -6,8 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement,
-    PathPromptOptions, Styled, Subscription, Window, div, prelude::*, px, rgb,
+    AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, FocusHandle, Focusable, Image,
+    ImageFormat, IntoElement, ParentElement, PathPromptOptions, Styled, Subscription, Window, div,
+    prelude::*, px, rgb,
 };
 
 use crate::app::actions::*;
@@ -15,9 +16,10 @@ use crate::app::analytics::compute_mood_insights;
 use crate::app::config::Config;
 use crate::app::export::{ExportFormat, export_note_html, export_note_markdown, export_notes_zip};
 use crate::app::history::{
-    diff_revisions, list_revisions, read_revision, record_revision, restore_revision,
+    HISTORY_RETENTION_DAYS, diff_revisions, list_revisions, purge_all_expired_history,
+    read_revision, record_revision, restore_revision,
 };
-use crate::app::index::{NoteListScope, NoteSortOrder, WorkspaceIndex};
+use crate::app::index::{NoteListFilter, NoteListScope, NoteSortOrder, WorkspaceIndex};
 use crate::app::journal::{
     compose_journal_preserving_metadata, create_daily_journal, default_notes_folder,
     discard_empty_journal, is_disk_journal_empty, is_journal_content_empty, journal_base_folder,
@@ -29,8 +31,7 @@ use crate::app::metadata::{
 };
 use crate::app::reminders::{ReminderItem, collect_reminders, snooze_reminder_timestamp};
 use crate::app::security::{
-    clear_app_pin, is_note_locked, lock_note_markdown, set_app_pin, unlock_note_markdown,
-    verify_app_pin,
+    clear_app_pin, is_note_locked, set_app_pin, unlock_note_markdown, verify_app_pin,
 };
 use crate::app::sidebar::{
     SidebarScan, create_favorite_category, create_folder_in_sync, create_regular_note_in_folder,
@@ -41,27 +42,38 @@ use crate::app::sync::{
     is_path_in_sync_folder, next_sync_interval,
 };
 use crate::app::theme::Theme;
+use crate::app::updater::{
+    UpdateStatus, apply_startup_launch, check_windows_update, current_exe_path,
+    download_windows_update, launch_windows_installer,
+};
 use crate::app::trash::{
     DEFAULT_TRASH_RETENTION_DAYS, TrashItem, delete_forever, empty_trash, list_trash,
     move_to_trash, purge_expired_trash, restore_from_trash,
 };
 use crate::app::workspace::{TabId, WorkspaceState};
 use crate::core::note::{Note, NoteId};
-use crate::storage::assets::{is_supported_image_path, scan_memory_gallery};
+use crate::storage::assets::{
+    MemoryGalleryItem, delete_unreferenced_assets_for_markdowns, is_supported_image_path,
+    scan_memory_gallery,
+};
 use crate::storage::config_store::{DEFAULT_SYNC_REPO_NAME, SyncConfig};
 use crate::storage::error::StorageError;
 use crate::storage::file_io::{ensure_markdown_extension, read_note, write_note};
 use crate::storage::git_sync::{has_pending_sync, is_syncable_path};
 use crate::storage::platform::{app_config_dir, canonical_path_key, default_line_ending};
 
+use super::command_palette::{
+    CommandEntry, CommandKind, CommandPaletteActions, CommandPaletteState, PaletteAction,
+    PaletteKeyOutcome, build_palette_entries, filter_palette_entries, render_command_palette,
+};
 use super::editor_view::{AssetSavedCallback, EditorView, WikiLinkCallback};
+use super::icons::{FolioIcon, lucide_icon};
 use super::format_toolbar::{
-    FormatToolbarActions, FormatToolbarProps, FormatToolbarState, ToolbarTextField,
-    render_format_toolbar,
+    FormatToolbarActions, FormatToolbarProps, FormatToolbarState, render_format_toolbar,
 };
 use super::insights_gallery::{
-    MemoryGalleryActions, MemoryGalleryModalState, MoodInsightsActions, MoodInsightsModalState,
-    render_memory_gallery_modal, render_mood_insights_modal,
+    GalleryContextAction, MemoryGalleryActions, MemoryGalleryModalState, MoodInsightsActions,
+    MoodInsightsModalState, render_memory_gallery_modal, render_mood_insights_modal,
 };
 use super::journal_view::{
     JournalUiState, JournalViewActions, render_journal_view, shift_week,
@@ -73,13 +85,16 @@ use super::properties_drawer::{
 };
 use super::security_modals::{
     AppLockOverlayActions, AppLockPromptState, AppLockSettingsActions,
-    AppLockSettingsModalState, LockedNoteUnlockActions, LockedNoteUnlockState, NoteLockField,
-    NoteLockModalActions, NoteLockModalState, render_app_lock_overlay,
-    render_app_lock_settings_modal, render_locked_note_card, render_note_lock_modal,
+    LockedNoteUnlockActions, LockedNoteUnlockState, render_app_lock_overlay,
+    render_locked_note_card,
+};
+use super::settings_modal::{
+    SettingsCategory, SettingsModalActions, SettingsModalState, render_settings_modal,
 };
 use super::sidebar::{SidebarActions, SidebarInlineInput, SidebarUiState, render_sidebar};
+use super::startup_prompt::{StartupLaunchPromptActions, render_startup_launch_prompt};
 use super::status_bar::render_status_bar;
-use super::sync_modal::{ModalField, SyncModalActions, SyncModalState, render_sync_modal};
+use super::sync_modal::{ModalField, SyncModalActions};
 use super::tab_bar::render_tab_bar;
 
 #[derive(Clone, Debug)]
@@ -109,6 +124,53 @@ fn app_index_cache_path() -> PathBuf {
         .join("index.json")
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResponsivePaneVisibility {
+    pub show_sidebar: bool,
+    pub show_note_list: bool,
+    pub show_properties: bool,
+    pub show_chrome: bool,
+}
+
+pub fn compute_pane_layout(
+    viewport_width: f32,
+    zen_mode: bool,
+    sidebar_open: bool,
+    note_list_open: bool,
+    properties_open: bool,
+) -> ResponsivePaneVisibility {
+    if zen_mode {
+        return ResponsivePaneVisibility {
+            show_sidebar: false,
+            show_note_list: false,
+            show_properties: false,
+            show_chrome: false,
+        };
+    }
+    if viewport_width < 920.0 {
+        return ResponsivePaneVisibility {
+            show_sidebar: false,
+            show_note_list: false,
+            show_properties: false,
+            show_chrome: true,
+        };
+    }
+    if viewport_width < 1280.0 {
+        return ResponsivePaneVisibility {
+            show_sidebar: sidebar_open,
+            show_note_list: note_list_open && !properties_open,
+            show_properties: properties_open,
+            show_chrome: true,
+        };
+    }
+    ResponsivePaneVisibility {
+        show_sidebar: sidebar_open,
+        show_note_list: note_list_open,
+        show_properties: properties_open,
+        show_chrome: true,
+    }
+}
+
 /// Root window shell coordinating `TabBar`, `Sidebar`, `NoteListPane`, `EditorView`, `PropertiesDrawer`, `StatusBar`, and modals.
 pub struct NotepadWindow {
     root_focus: FocusHandle,
@@ -129,6 +191,7 @@ pub struct NotepadWindow {
     trash_items: Vec<TrashItem>,
     reminders: Vec<ReminderItem>,
     dismissed_reminder_ids: HashSet<String>,
+    notified_reminder_ids: HashSet<String>,
     properties: PropertiesDrawerState,
     mood_insights_modal: Option<MoodInsightsModalState>,
     memory_gallery_modal: Option<MemoryGalleryModalState>,
@@ -136,18 +199,22 @@ pub struct NotepadWindow {
     pending_modal: Option<PendingModal>,
     sync_coordinator: SyncCoordinator,
     sync_status: SyncStatus,
-    sync_modal: Option<SyncModalState>,
+    settings_modal: Option<SettingsModalState>,
     format_toolbar: FormatToolbarState,
     debounce_generation: u64,
     sync_in_flight: bool,
     close_sync_bypassed: bool,
     allow_close: bool,
     app_lock_prompt: Option<AppLockPromptState>,
-    app_lock_settings_modal: Option<AppLockSettingsModalState>,
-    note_lock_modal: Option<NoteLockModalState>,
     locked_note_unlock: LockedNoteUnlockState,
     temp_unlocked_notes: HashMap<PathBuf, String>,
     last_activity: Instant,
+    zen_mode: bool,
+    command_palette: Option<CommandPaletteState>,
+    update_status: UpdateStatus,
+    pending_update_installer: Option<PathBuf>,
+    update_check_in_flight: bool,
+    startup_launch_prompt: bool,
 }
 
 impl NotepadWindow {
@@ -199,6 +266,8 @@ impl NotepadWindow {
         let app_lock_cfg = &cx.global::<Config>().app_lock;
         let startup_locked = app_lock_cfg.enabled && app_lock_cfg.pin_hash_b64.is_some();
         let app_lock_prompt = startup_locked.then(|| AppLockPromptState::new(cx));
+        let startup_cfg = cx.global::<Config>().0.clone();
+        let show_startup_prompt = !startup_cfg.startup_prompt_answered;
         let locked_note_unlock = LockedNoteUnlockState::new(cx);
 
         let journal = JournalUiState::default();
@@ -221,6 +290,7 @@ impl NotepadWindow {
             trash_items,
             reminders,
             dismissed_reminder_ids: HashSet::new(),
+            notified_reminder_ids: HashSet::new(),
             properties,
             mood_insights_modal: None,
             memory_gallery_modal: None,
@@ -228,24 +298,22 @@ impl NotepadWindow {
             pending_modal: None,
             sync_coordinator,
             sync_status,
-            sync_modal: None,
-            format_toolbar: FormatToolbarState {
-                active_menu: None,
-                cached_fonts: Vec::new(),
-                font_search: cx.new(|cx| ToolbarTextField::new("Search fonts...", cx)),
-                custom_text_hex: cx.new(|cx| ToolbarTextField::new("#RRGGBB", cx)),
-                custom_highlight_hex: cx.new(|cx| ToolbarTextField::new("#RRGGBB", cx)),
-            },
+            settings_modal: None,
+            format_toolbar: FormatToolbarState::new(cx),
             debounce_generation: 0,
             sync_in_flight: is_connected,
             close_sync_bypassed: false,
             allow_close: false,
             app_lock_prompt,
-            app_lock_settings_modal: None,
-            note_lock_modal: None,
             locked_note_unlock,
             temp_unlocked_notes: HashMap::new(),
             last_activity: Instant::now(),
+            zen_mode: false,
+            command_palette: None,
+            update_status: UpdateStatus::Idle,
+            pending_update_installer: None,
+            update_check_in_flight: false,
+            startup_launch_prompt: show_startup_prompt,
         };
         if let Some(prompt) = &this.app_lock_prompt {
             window.focus(&prompt.focus, cx);
@@ -283,7 +351,262 @@ impl NotepadWindow {
 
         this.start_periodic_sync_loop(window, cx);
         this.start_idle_lock_loop(window, cx);
+        this.start_update_install_loop(window, cx);
+        this.start_reminder_loop(window, cx);
+        this.maybe_notify_due_reminders();
+        if startup_cfg.launch_on_startup
+            && let Some(exe) = current_exe_path()
+        {
+            let _ = apply_startup_launch(true, &exe);
+        }
+        if startup_cfg.check_updates_on_startup {
+            this.start_update_check(false, window, cx);
+        }
         this
+    }
+
+    fn start_reminder_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                let ok = this
+                    .update_in(cx, |this, _window, cx| {
+                        let cfg = cx.global::<Config>();
+                        this.reminders = collect_reminders(
+                            &this.workspace_index,
+                            &cfg.daily_reminder,
+                            Local::now().naive_local(),
+                        );
+                        this.maybe_notify_due_reminders();
+                        cx.notify();
+                    })
+                    .is_ok();
+                if !ok {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn maybe_notify_due_reminders(&mut self) {
+        let mut newly_due = Vec::new();
+        for rem in &self.reminders {
+            if rem.is_due
+                && !self.dismissed_reminder_ids.contains(&rem.id)
+                && !self.notified_reminder_ids.contains(&rem.id)
+            {
+                newly_due.push((rem.id.clone(), rem.title.clone(), rem.due_at_iso.clone()));
+            }
+        }
+        for (id, title, due_at) in newly_due {
+            self.notified_reminder_ids.insert(id);
+            dispatch_windows_toast_notification(
+                "FOLIO Reminder",
+                &format!("{title} ({due_at})"),
+            );
+        }
+    }
+
+    fn start_update_install_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(1))
+                    .await;
+                let ok = this
+                    .update_in(cx, |this, window, cx| {
+                        this.maybe_install_pending_update(window, cx);
+                    })
+                    .is_ok();
+                if !ok {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_update_check(&mut self, manual: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_check_in_flight {
+            if manual {
+                self.toast_message = Some("An update check is already running.".to_owned());
+                cx.notify();
+            }
+            return;
+        }
+        if matches!(
+            self.update_status,
+            UpdateStatus::Downloading(_) | UpdateStatus::ReadyToInstall(_) | UpdateStatus::Installing(_)
+        ) {
+            if manual {
+                self.toast_message = Some("An update is already in progress.".to_owned());
+                cx.notify();
+            }
+            return;
+        }
+        self.update_check_in_flight = true;
+        if manual {
+            self.update_status = UpdateStatus::Checking;
+            self.toast_message = None;
+            cx.notify();
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { check_windows_update(crate::app::updater::CURRENT_VERSION) })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.update_check_in_flight = false;
+                match result {
+                    Err(err) => {
+                        if manual {
+                            this.update_status = UpdateStatus::Error(err.to_string());
+                        }
+                        cx.notify();
+                    }
+                    Ok(None) => {
+                        if manual {
+                            this.update_status = UpdateStatus::UpToDate;
+                        }
+                        cx.notify();
+                    }
+                    Ok(Some(info)) => {
+                        let version = info.version.clone();
+                        this.update_status = UpdateStatus::Downloading(version.clone());
+                        cx.notify();
+                        cx.spawn_in(window, async move |this, cx| {
+                            let downloaded = cx
+                                .background_executor()
+                                .spawn(async move { download_windows_update(&info) })
+                                .await;
+                            let _ = this.update_in(cx, |this, _window, cx| {
+                                match downloaded {
+                                    Ok(downloaded) => {
+                                        this.update_status =
+                                            UpdateStatus::ReadyToInstall(version.clone());
+                                        this.pending_update_installer = Some(downloaded.path);
+                                    }
+                                    Err(err) => {
+                                        if manual {
+                                            this.update_status =
+                                                UpdateStatus::Error(err.to_string());
+                                        } else {
+                                            this.update_status = UpdateStatus::Idle;
+                                        }
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn maybe_install_pending_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(installer) = self.pending_update_installer.clone() else {
+            return;
+        };
+        if self.app_lock_prompt.is_some()
+            || self.settings_modal.is_some()
+            || self.pending_modal.is_some()
+            || self.command_palette.is_some()
+            || self.mood_insights_modal.is_some()
+            || self.memory_gallery_modal.is_some()
+            || self.startup_launch_prompt
+        {
+            return;
+        }
+        if self.is_active_journal_empty_unkept(cx) {
+            let base = journal_base_folder(&cx.global::<Config>().sync);
+            let _ = discard_empty_journal(&base, self.journal.selected_date);
+            self.journal_note = None;
+            self.journal_editor = None;
+        } else {
+            self.flush_active_journal_now(cx);
+        }
+        if self
+            .journal_note
+            .as_ref()
+            .is_some_and(|n| n.read(cx).is_dirty())
+        {
+            return;
+        }
+        let dirty_savable_tabs: Vec<TabId> = self
+            .workspace
+            .read(cx)
+            .tabs()
+            .iter()
+            .filter_map(|t| {
+                let note = t.note.read(cx);
+                let path = note.path.as_ref()?;
+                let locked = std::fs::read_to_string(path)
+                    .ok()
+                    .as_deref()
+                    .is_some_and(is_note_locked);
+                (note.is_dirty() && !locked).then_some(t.id)
+            })
+            .collect();
+        if !dirty_savable_tabs.is_empty() {
+            for tab_id in dirty_savable_tabs {
+                self.save_tab(tab_id, false, false, window, cx);
+            }
+            return;
+        }
+        if self.workspace.read(cx).first_dirty_tab(cx).is_some() {
+            return;
+        }
+        let version = match &self.update_status {
+            UpdateStatus::ReadyToInstall(version) => version.clone(),
+            _ => "latest".to_owned(),
+        };
+        match launch_windows_installer(&installer) {
+            Ok(()) => {
+                self.pending_update_installer = None;
+                self.update_status = UpdateStatus::Installing(version);
+                self.allow_close = true;
+                window.remove_window();
+                cx.notify();
+            }
+            Err(err) => {
+                self.pending_update_installer = None;
+                self.update_status = UpdateStatus::Error(err);
+                cx.notify();
+            }
+        }
+    }
+
+    fn answer_startup_prompt(&mut self, enable: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.startup_launch_prompt = false;
+        let mut applied = enable;
+        let mut err_msg = None;
+        if let Some(exe) = current_exe_path() {
+            if let Err(err) = apply_startup_launch(enable, &exe) {
+                if enable {
+                    applied = false;
+                }
+                err_msg = Some(err);
+            }
+        } else if enable {
+            applied = false;
+            err_msg = Some("Could not find the FOLIO executable path.".to_owned());
+        }
+        cx.update_global::<Config, _>(|cfg, _| {
+            cfg.startup_prompt_answered = true;
+            cfg.launch_on_startup = applied;
+            cfg.persist();
+        });
+        if let Some(err) = err_msg {
+            self.toast_message = Some(err);
+        }
+        self.focus_active_content(window, cx);
+        cx.notify();
     }
 
     fn start_idle_lock_loop(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -318,8 +641,7 @@ impl NotepadWindow {
         self.temp_unlocked_notes.clear();
         self.locked_note_unlock.passphrase.clear();
         self.locked_note_unlock.error = None;
-        self.note_lock_modal = None;
-        self.app_lock_settings_modal = None;
+        self.settings_modal = None;
         let prompt = AppLockPromptState::new(cx);
         window.focus(&prompt.focus, cx);
         self.app_lock_prompt = Some(prompt);
@@ -405,89 +727,6 @@ impl NotepadWindow {
             }
             Err(_) => {
                 self.locked_note_unlock.error = Some("Incorrect passphrase".to_owned());
-                cx.notify();
-            }
-        }
-    }
-
-    fn confirm_lock_active_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &mut self.note_lock_modal else {
-            return;
-        };
-        let pass = modal.passphrase.clone();
-        if pass.chars().count() < 4 {
-            modal.error = Some("Passphrase must be at least 4 characters".to_owned());
-            cx.notify();
-            return;
-        }
-        if pass != modal.confirm {
-            modal.error = Some("Passphrases do not match".to_owned());
-            cx.notify();
-            return;
-        }
-        let is_journal = modal.is_journal;
-        let path_and_raw: Option<(PathBuf, String)> = if is_journal {
-            let base = journal_base_folder(&cx.global::<Config>().sync);
-            let p = journal_file_path(&base, self.journal.selected_date);
-            self.journal_note.as_ref().map(|n| {
-                let existing = std::fs::read_to_string(&p).ok();
-                let body = n.read(cx).buffer().export_text();
-                let full = compose_journal_preserving_metadata(
-                    existing.as_deref(),
-                    &body,
-                    self.journal_mood,
-                );
-                (p, full)
-            })
-        } else {
-            self.workspace.read(cx).active_note().and_then(|n| {
-                let note = n.read(cx);
-                note.path
-                    .clone()
-                    .map(|p| (p, note.buffer().export_text()))
-            })
-        };
-
-        let Some((path, raw)) = path_and_raw else {
-            if let Some(m) = &mut self.note_lock_modal {
-                m.error = Some("Save this note before locking it.".to_owned());
-            }
-            cx.notify();
-            return;
-        };
-
-        match lock_note_markdown(&raw, &pass) {
-            Ok(locked) => {
-                if let Err(err) = write_note(&path, &locked, None, true) {
-                    if let Some(m) = &mut self.note_lock_modal {
-                        m.error = Some(err.to_string());
-                    }
-                    cx.notify();
-                    return;
-                }
-                let canon = canonical_path_key(&path);
-                self.temp_unlocked_notes.remove(&canon);
-                self.note_lock_modal = None;
-                self.locked_note_unlock.passphrase.clear();
-                self.locked_note_unlock.error = None;
-                self.mark_synced_save_if_needed(&path, cx);
-                self.refresh_sidebar_entries(cx);
-                if is_journal {
-                    self.load_journal_for_date(self.journal.selected_date, window, cx);
-                } else if let Some(note_entity) = self.workspace.read(cx).active_note().cloned() {
-                    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
-                    note_entity.update(cx, |note, _| {
-                        note.reload_from_disk("🔒 Locked note", default_line_ending(), mtime);
-                    });
-                }
-                window.focus(&self.locked_note_unlock.focus, cx);
-                self.toast_message = Some("Note encrypted and locked.".to_owned());
-                cx.notify();
-            }
-            Err(err) => {
-                if let Some(m) = &mut self.note_lock_modal {
-                    m.error = Some(err.to_string());
-                }
                 cx.notify();
             }
         }
@@ -1124,9 +1363,75 @@ impl NotepadWindow {
             filter: String::new(),
             items,
             lightbox_index: None,
+            context_menu: None,
             focus,
         });
         cx.notify();
+    }
+
+    fn copy_gallery_image_to_clipboard(&mut self, item: &MemoryGalleryItem, cx: &mut Context<Self>) {
+        match std::fs::read(&item.image_path) {
+            Ok(bytes) => {
+                let format = image_format_for_path(&item.image_path);
+                let img = Image::from_bytes(format, bytes);
+                cx.write_to_clipboard(ClipboardItem {
+                    entries: vec![ClipboardEntry::Image(img)],
+                });
+                self.toast_message =
+                    Some("Image copied to clipboard — paste anywhere to share.".to_owned());
+            }
+            Err(err) => {
+                self.toast_message = Some(format!("Failed to read image: {err}"));
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_gallery_image_as(&mut self, item: MemoryGalleryItem, cx: &mut Context<Self>) {
+        let default_dir = item
+            .image_path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| journal_base_folder(&cx.global::<Config>().sync));
+        let filename = item
+            .image_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("memory.png")
+            .to_owned();
+        let src_path = item.image_path;
+        let rx = cx.prompt_for_new_path(&default_dir, Some(&filename));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(dest))) = rx.await {
+                let msg = match std::fs::copy(&src_path, &dest) {
+                    Ok(_) => format!("Saved image to {}", dest.display()),
+                    Err(err) => format!("Failed to save image: {err}"),
+                };
+                let _ = this.update(cx, |this, cx| {
+                    this.toast_message = Some(msg);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn reveal_gallery_image(&mut self, item: &MemoryGalleryItem, cx: &mut Context<Self>) {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = std::process::Command::new("explorer")
+                .arg(format!("/select,{}", item.image_path.display()))
+                .spawn();
+            self.toast_message = Some(format!("Revealed {}", item.image_path.display()));
+            cx.notify();
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Some(parent) = item.image_path.parent() {
+                self.toast_message = Some(format!("Image location: {}", parent.display()));
+                cx.notify();
+            }
+        }
     }
 
     fn export_active_note(
@@ -1409,9 +1714,20 @@ impl NotepadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let discarded = self.workspace.read(cx).note_for_tab(tab_id).and_then(|n| {
+            let note = n.read(cx);
+            note.is_dirty()
+                .then(|| (note.buffer().export_text(), note.path.clone()))
+        });
         self.workspace.update(cx, |ws, cx| {
             ws.close_tab(tab_id, cx);
         });
+        if let Some((raw, path)) = discarded {
+            let base = journal_base_folder(&cx.global::<Config>().sync);
+            if delete_unreferenced_assets_for_markdowns(&base, &[(raw, path)]) > 0 {
+                self.refresh_sidebar_entries(cx);
+            }
+        }
         if close_window_after {
             self.request_window_close(window, cx);
             return;
@@ -1640,6 +1956,7 @@ impl NotepadWindow {
     fn refresh_sidebar_entries(&mut self, cx: &App) {
         let cfg = cx.global::<Config>();
         let base = journal_base_folder(&cfg.sync);
+        let _ = purge_all_expired_history(&base, Self::epoch_secs_now(), HISTORY_RETENTION_DAYS);
         self.sidebar_scan = scan_sync_folder_contents(&base);
         self.workspace_index = WorkspaceIndex::scan(&base, &cfg.favorite_categories);
         self.trash_items = list_trash(&base).unwrap_or_default();
@@ -1648,6 +1965,7 @@ impl NotepadWindow {
             &cfg.daily_reminder,
             Local::now().naive_local(),
         );
+        self.maybe_notify_due_reminders();
         let _ = self.workspace_index.save_cache(&app_index_cache_path());
     }
 
@@ -1707,34 +2025,7 @@ impl NotepadWindow {
             self.sidebar.search_active = false;
             self.focus_active_content(window, cx);
         }
-        self.sidebar.anim_start = Some(std::time::Instant::now());
-        self.schedule_sidebar_animation_frame(window, cx);
         cx.notify();
-    }
-
-    fn schedule_sidebar_animation_frame(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        window.on_next_frame(move |window, cx| {
-            let _ = view.update(cx, |this, cx| {
-                let Some(start) = this.sidebar.anim_start else {
-                    return;
-                };
-                let t = (start.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
-                // Ease-out cubic
-                let eased = 1.0 - (1.0 - t).powi(3);
-                this.sidebar.anim_progress = if this.sidebar.is_open {
-                    eased
-                } else {
-                    1.0 - eased
-                };
-                if t < 1.0 {
-                    this.schedule_sidebar_animation_frame(window, cx);
-                } else {
-                    this.sidebar.anim_start = None;
-                }
-                cx.notify();
-            });
-        });
     }
 
     fn open_card_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -1907,27 +2198,125 @@ impl NotepadWindow {
         .detach();
     }
 
-    fn open_sync_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let sync_cfg = cx.global::<Config>().sync.clone();
-        let state = SyncModalState::from_config(&sync_cfg, cx);
-        let handle = state.focus_handle.clone();
-        self.sync_modal = Some(state);
+    fn open_settings_modal(
+        &mut self,
+        category: SettingsCategory,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cfg = cx.global::<Config>().0.clone();
+        let state = SettingsModalState::new(category, &cfg, cx);
+        let handle = state.focus.clone();
+        self.settings_modal = Some(state);
         window.focus(&handle, cx);
         cx.notify();
     }
 
-    fn close_sync_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_modal = None;
+    fn close_settings_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_modal = None;
         self.focus_active_content(window, cx);
         cx.notify();
     }
 
     fn on_sync_now(&mut self, _: &SyncNow, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.sync_status, SyncStatus::NotConnected) {
-            self.open_sync_modal(window, cx);
+            self.open_settings_modal(SettingsCategory::SyncBackup, window, cx);
             return;
         }
         self.trigger_manual_sync(window, cx);
+    }
+
+    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = CommandPaletteState::new(cx);
+        let focus = state.focus.clone();
+        self.command_palette = Some(state);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn toggle_zen_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.zen_mode = !self.zen_mode;
+        self.toast_message = None;
+        self.focus_active_content(window, cx);
+        cx.notify();
+    }
+
+    fn palette_entries_for_workspace(&self) -> Vec<CommandEntry> {
+        let mut notes = Vec::new();
+        for card in self.workspace_index.query(&NoteListFilter::default()) {
+            let title = if card.title.is_empty() {
+                card.relative_path.clone()
+            } else {
+                card.title
+            };
+            notes.push((card.path, title));
+        }
+        let tags: Vec<String> = self
+            .workspace_index
+            .all_tags()
+            .into_iter()
+            .map(|(tag, _)| tag)
+            .collect();
+        build_palette_entries(&notes, &tags)
+    }
+
+    fn execute_palette_entry(
+        &mut self,
+        entry: &CommandEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.command_palette = None;
+        if entry.kind == CommandKind::Journal {
+            let today = Local::now().date_naive();
+            let target = if entry.id.contains(&today.format("%Y-%m-%d").to_string()) {
+                today
+            } else {
+                today - chrono::Duration::days(1)
+            };
+            self.journals_active = true;
+            self.request_journal_date(target, target, window, cx);
+            return;
+        }
+        if let Some(tag) = &entry.tag {
+            self.journals_active = false;
+            self.note_list.trash_mode = false;
+            self.note_list.filter.scope = NoteListScope::Tag(tag.clone());
+            self.note_list.is_open = true;
+            self.refresh_sidebar_entries(cx);
+            cx.notify();
+            return;
+        }
+        if let Some(path) = &entry.path {
+            self.open_card_path(path.clone(), window, cx);
+            return;
+        }
+        if let Some(action) = entry.action {
+            match action {
+                PaletteAction::NewNote => self.on_new_note(&NewNote, window, cx),
+                PaletteAction::OpenNote => self.on_open_note(&OpenNote, window, cx),
+                PaletteAction::SaveNote => self.on_save_note(&SaveNote, window, cx),
+                PaletteAction::ToggleZenMode => self.toggle_zen_mode(window, cx),
+                PaletteAction::ToggleTheme => self.on_toggle_theme(&ToggleTheme, window, cx),
+                PaletteAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+                PaletteAction::ToggleNoteList => {
+                    self.note_list.is_open = !self.note_list.is_open;
+                    cx.notify();
+                }
+                PaletteAction::ToggleProperties => {
+                    window.dispatch_action(Box::new(ToggleProperties), cx);
+                }
+                PaletteAction::SyncNow => self.on_sync_now(&SyncNow, window, cx),
+                PaletteAction::OpenSettings => {
+                    self.open_settings_modal(SettingsCategory::Appearance, window, cx);
+                }
+                PaletteAction::OpenJournals => self.open_journals_view(window, cx),
+                PaletteAction::OpenInsights => {
+                    self.open_mood_insights_modal(Some(30), window, cx);
+                }
+                PaletteAction::OpenMemories => self.open_memory_gallery_modal(window, cx),
+            }
+        }
     }
 
     fn trigger_manual_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1937,9 +2326,9 @@ impl NotepadWindow {
         let sync_cfg = cx.global::<Config>().sync.clone();
         self.sync_in_flight = true;
         self.sync_status = SyncStatus::Syncing;
-        if let Some(modal) = &mut self.sync_modal {
-            modal.busy = true;
-            modal.error_message = None;
+        if let Some(settings) = &mut self.settings_modal {
+            settings.sync.busy = true;
+            settings.sync.error_message = None;
         }
         cx.notify();
 
@@ -1951,15 +2340,15 @@ impl NotepadWindow {
                 .await;
             let _ = this.update_in(cx, |this, _window, cx| {
                 this.sync_in_flight = false;
-                if let Some(modal) = &mut this.sync_modal {
-                    modal.busy = false;
+                if let Some(settings) = &mut this.settings_modal {
+                    settings.sync.busy = false;
                 }
                 match result {
                     Ok(report) => this.apply_sync_report(report, cx),
                     Err(err) => {
                         this.sync_status = SyncStatus::Error(err.to_string());
-                        if let Some(modal) = &mut this.sync_modal {
-                            modal.error_message = Some(err.to_string());
+                        if let Some(settings) = &mut this.settings_modal {
+                            settings.sync.error_message = Some(err.to_string());
                         } else {
                             this.toast_message = Some(format!("Sync failed: {err}"));
                         }
@@ -1996,23 +2385,24 @@ impl NotepadWindow {
             push: crate::storage::git_sync::PushOutcome::NothingToPush,
         };
         self.apply_sync_report(report, cx);
-        self.close_sync_modal(window, cx);
+        self.close_settings_modal(window, cx);
         self.toast_message = Some(format!("Connected GitHub sync as @{}", account.username));
         cx.notify();
     }
 
     fn find_repos_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &mut self.sync_modal else {
+        let Some(settings) = &mut self.settings_modal else {
             return;
         };
-        let pat = modal.pat_input.trim().to_owned();
+        let pat = settings.sync.pat_input.trim().to_owned();
         if pat.is_empty() {
-            modal.error_message = Some("Enter or paste your Personal Access Token first.".to_owned());
+            settings.sync.error_message =
+                Some("Enter or paste your Personal Access Token first.".to_owned());
             cx.notify();
             return;
         }
-        modal.busy = true;
-        modal.error_message = None;
+        settings.sync.busy = true;
+        settings.sync.error_message = None;
         cx.notify();
 
         let coord = self.sync_coordinator.clone();
@@ -2026,16 +2416,16 @@ impl NotepadWindow {
                 Ok((owner, repos)) => {
                     let names: Vec<String> = repos.into_iter().map(|r| r.name).collect();
                     let found_count = names.len();
-                    if let Some(modal) = &mut this.sync_modal {
-                        modal.busy = false;
-                        modal.discovered_owner = Some(owner.clone());
-                        modal.accessible_repos = names.clone();
+                    if let Some(settings) = &mut this.settings_modal {
+                        settings.sync.busy = false;
+                        settings.sync.discovered_owner = Some(owner.clone());
+                        settings.sync.accessible_repos = names.clone();
                         if !names.is_empty()
                             && !names
                                 .iter()
-                                .any(|r| r.eq_ignore_ascii_case(modal.repo_name.trim()))
+                                .any(|r| r.eq_ignore_ascii_case(settings.sync.repo_name.trim()))
                         {
-                            modal.repo_name = names[0].clone();
+                            settings.sync.repo_name = names[0].clone();
                         }
                     }
                     this.toast_message = Some(if found_count == 0 {
@@ -2046,9 +2436,9 @@ impl NotepadWindow {
                     cx.notify();
                 }
                 Err(err) => {
-                    if let Some(modal) = &mut this.sync_modal {
-                        modal.busy = false;
-                        modal.error_message = Some(err.to_string());
+                    if let Some(settings) = &mut this.settings_modal {
+                        settings.sync.busy = false;
+                        settings.sync.error_message = Some(err.to_string());
                     }
                     cx.notify();
                 }
@@ -2058,23 +2448,24 @@ impl NotepadWindow {
     }
 
     fn connect_pat_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = &mut self.sync_modal else {
+        let Some(settings) = &mut self.settings_modal else {
             return;
         };
-        let pat = modal.pat_input.trim().to_owned();
+        let pat = settings.sync.pat_input.trim().to_owned();
         if pat.is_empty() {
-            modal.error_message = Some("Please enter or paste a Personal Access Token.".to_owned());
+            settings.sync.error_message =
+                Some("Please enter or paste a Personal Access Token.".to_owned());
             cx.notify();
             return;
         }
-        let sync_folder = modal.sync_folder.clone();
-        let repo_name = if modal.repo_name.trim().is_empty() {
+        let sync_folder = settings.sync.sync_folder.clone();
+        let repo_name = if settings.sync.repo_name.trim().is_empty() {
             DEFAULT_SYNC_REPO_NAME.to_owned()
         } else {
-            modal.repo_name.trim().to_owned()
+            settings.sync.repo_name.trim().to_owned()
         };
-        modal.busy = true;
-        modal.error_message = None;
+        settings.sync.busy = true;
+        settings.sync.error_message = None;
         cx.notify();
 
         let coord = self.sync_coordinator.clone();
@@ -2087,9 +2478,9 @@ impl NotepadWindow {
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(account) => this.finish_modal_connection(account, window, cx),
                 Err(err) => {
-                    if let Some(modal) = &mut this.sync_modal {
-                        modal.busy = false;
-                        modal.error_message = Some(err.to_string());
+                    if let Some(settings) = &mut this.settings_modal {
+                        settings.sync.busy = false;
+                        settings.sync.error_message = Some(err.to_string());
                     }
                     cx.notify();
                 }
@@ -2098,7 +2489,7 @@ impl NotepadWindow {
         .detach();
     }
 
-    fn disconnect_from_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn disconnect_from_modal(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let mut sync_cfg = cx.global::<Config>().sync.clone();
         match self.sync_coordinator.disconnect(&mut sync_cfg) {
             Ok(()) => {
@@ -2111,14 +2502,13 @@ impl NotepadWindow {
                     cfg.persist();
                 });
                 self.sync_status = SyncStatus::NotConnected;
-                self.close_sync_modal(window, cx);
                 self.toast_message =
                     Some("Disconnected GitHub sync (local SyncFolder files kept).".to_owned());
                 cx.notify();
             }
             Err(err) => {
-                if let Some(modal) = &mut self.sync_modal {
-                    modal.error_message = Some(err.to_string());
+                if let Some(settings) = &mut self.settings_modal {
+                    settings.sync.error_message = Some(err.to_string());
                 }
                 cx.notify();
             }
@@ -2127,8 +2517,16 @@ impl NotepadWindow {
 }
 
 impl Render for NotepadWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = *cx.global::<Theme>();
+        let viewport_w = f32::from(window.viewport_size().width);
+        let pane_layout = compute_pane_layout(
+            viewport_w,
+            self.zen_mode,
+            self.sidebar.is_open,
+            self.note_list.is_open,
+            self.properties.is_open,
+        );
         let ws = self.workspace.read(cx);
         let active_note = if self.journals_active {
             self.journal_note.as_ref().map(|n| n.read(cx))
@@ -2136,10 +2534,13 @@ impl Render for NotepadWindow {
             ws.active_note().map(|n| n.read(cx))
         };
         let view_handle = cx.entity();
+        let vas_yes = view_handle.clone();
+        let vas_no = view_handle.clone();
 
         let tab_bar = render_tab_bar(
             ws,
             self.journals_active,
+            pane_layout.show_properties,
             &self.sync_status,
             &theme,
             cx,
@@ -2178,7 +2579,9 @@ impl Render for NotepadWindow {
         let status_bar = render_status_bar(active_note, &self.sync_status, &theme, {
             let view = view_handle.clone();
             move |window, cx| {
-                view.update(cx, |this, cx| this.open_sync_modal(window, cx));
+                view.update(cx, |this, cx| {
+                    this.open_settings_modal(SettingsCategory::SyncBackup, window, cx);
+                });
             }
         });
 
@@ -2190,8 +2593,32 @@ impl Render for NotepadWindow {
             .size_full()
             .bg(theme.bg_canvas)
             .text_color(theme.text_primary)
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, _| {
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
                 this.last_activity = Instant::now();
+                if this.format_toolbar.active_menu.is_some() {
+                    this.format_toolbar.close_menu();
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if this.format_toolbar.update_color_drag(ev.position, cx) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if let Some((is_hl, hex)) = this.format_toolbar.finish_color_drag() {
+                    let patch = crate::core::markdown::InlineStylePatch {
+                        color: (!is_hl).then_some(Some(hex.clone())),
+                        background_color: is_hl.then_some(Some(hex)),
+                        ..Default::default()
+                    };
+                    if let Some(ed) = this.active_editor_entity() {
+                        ed.update(cx, |e, cx| {
+                            e.apply_style_patch(&patch, window, cx);
+                        });
+                    }
+                    cx.notify();
+                }
             }))
             .on_key_down(cx.listener(|this, _, _, _| {
                 this.last_activity = Instant::now();
@@ -2202,7 +2629,7 @@ impl Render for NotepadWindow {
             .on_action(cx.listener(Self::on_save_note_as))
             .on_action(cx.listener(Self::on_sync_now))
             .on_action(cx.listener(|this, _: &OpenSyncSettings, window, cx| {
-                this.open_sync_modal(window, cx);
+                this.open_settings_modal(SettingsCategory::SyncBackup, window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenJournals, window, cx| {
                 this.open_journals_view(window, cx);
@@ -2249,12 +2676,27 @@ impl Render for NotepadWindow {
                 this.workspace.update(cx, |ws, _| ws.cycle_tab(-1));
                 this.sync_editor_to_active_tab(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &DismissToast, _, cx| {
+            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
+                this.open_command_palette(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings_modal(SettingsCategory::Appearance, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleZenMode, window, cx| {
+                this.toggle_zen_mode(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &DismissToast, window, cx| {
+                if this.command_palette.is_some() {
+                    this.command_palette = None;
+                    this.focus_active_content(window, cx);
+                } else if this.zen_mode {
+                    this.zen_mode = false;
+                }
                 this.toast_message = None;
-                this.format_toolbar.active_menu = None;
+                this.format_toolbar.close_menu();
                 cx.notify();
             }))
-            .child(tab_bar);
+            .when(pane_layout.show_chrome, |el| el.child(tab_bar));
 
         if let Some(msg) = self.toast_message.clone() {
             let view = view_handle.clone();
@@ -2287,9 +2729,6 @@ impl Render for NotepadWindow {
 
             let v_back = view_handle.clone();
             let v_fwd = view_handle.clone();
-            let v_focus = view_handle.clone();
-            let v_clear = view_handle.clone();
-            let v_all = view_handle.clone();
             let v_fav_sec = view_handle.clone();
             let v_fld_sec = view_handle.clone();
             let v_open = view_handle.clone();
@@ -2305,13 +2744,13 @@ impl Render for NotepadWindow {
             let v_sb_trash = view_handle.clone();
             let v_sb_insights = view_handle.clone();
             let v_sb_memories = view_handle.clone();
-            let v_sb_export_zip = view_handle.clone();
-            let v_sb_app_lock = view_handle.clone();
             let sb_tags = self.workspace_index.all_tags();
             let sb_colors = self.workspace_index.all_colors();
 
+            let mut sidebar_render = self.sidebar.clone();
+            sidebar_render.is_open = pane_layout.show_sidebar;
             render_sidebar(
-                &self.sidebar,
+                &sidebar_render,
                 &self.sidebar_scan,
                 &open_notes,
                 active_path.as_deref(),
@@ -2341,34 +2780,6 @@ impl Render for NotepadWindow {
                             if this.workspace.update(cx, |ws, _| ws.go_forward()).is_some() {
                                 this.sync_editor_to_active_tab(window, cx);
                             }
-                        });
-                    }),
-                    on_focus_search: Box::new(move |window, cx| {
-                        v_focus.update(cx, |this, cx| {
-                            this.sidebar.inline_input_mode = None;
-                            this.sidebar.search_active = true;
-                            window.focus(&this.sidebar.search_focus, cx);
-                            cx.notify();
-                        });
-                    }),
-                    on_clear_search: Box::new(move |_, cx| {
-                        v_clear.update(cx, |this, cx| {
-                            this.sidebar.search_query.clear();
-                            cx.notify();
-                        });
-                    }),
-                    on_toggle_all_notes: Box::new(move |window, cx| {
-                        v_all.update(cx, |this, cx| {
-                            this.sidebar.show_all_notes = true;
-                            this.sidebar.folders_expanded = true;
-                            this.note_list.trash_mode = false;
-                            this.note_list.filter.scope = NoteListScope::AllNotes;
-                            this.note_list.is_open = true;
-                            if !this.workspace.read(cx).tabs().is_empty() {
-                                this.sync_editor_to_active_tab(window, cx);
-                            }
-                            this.refresh_sidebar_entries(cx);
-                            cx.notify();
                         });
                     }),
                     on_toggle_favorites_section: Box::new(move |_, cx| {
@@ -2505,30 +2916,15 @@ impl Render for NotepadWindow {
                             this.open_memory_gallery_modal(window, cx);
                         });
                     }),
-                    on_export_workspace_zip: Box::new(move |_, cx| {
-                        v_sb_export_zip.update(cx, |this, cx| {
-                            this.export_workspace_backup_zip(cx);
-                        });
-                    }),
-                    on_open_app_lock: Box::new(move |window, cx| {
-                        v_sb_app_lock.update(cx, |this, cx| {
-                            let cfg_snap = cx.global::<Config>().app_lock.clone();
-                            let state = AppLockSettingsModalState::new(&cfg_snap, cx);
-                            window.focus(&state.focus, cx);
-                            this.app_lock_settings_modal = Some(state);
-                            cx.notify();
-                        });
-                    }),
                 },
             )
         };
 
         let locked_disk_info = self.active_locked_disk_note(cx);
-        let is_locked_on_disk = locked_disk_info.is_some();
         let is_temp_unlocked = locked_disk_info
             .as_ref()
             .is_some_and(|(canon, _, _)| self.temp_unlocked_notes.contains_key(canon));
-        let show_locked_card = is_locked_on_disk && !is_temp_unlocked;
+        let show_locked_card = locked_disk_info.is_some() && !is_temp_unlocked;
 
         let main_pane: AnyElement = if let Some((_canon, lock_title, _raw)) =
             locked_disk_info.filter(|(canon, _, _)| !self.temp_unlocked_notes.contains_key(canon))
@@ -2583,7 +2979,6 @@ impl Render for NotepadWindow {
             let v_date = view_handle.clone();
             let v_today = view_handle.clone();
             let v_create = view_handle.clone();
-            let v_mem = view_handle.clone();
             let v_mood = view_handle.clone();
             let v_fav_def = view_handle.clone();
             let v_fav_pick = view_handle.clone();
@@ -2627,11 +3022,6 @@ impl Render for NotepadWindow {
                     on_create_journal: Box::new(move |window, cx| {
                         v_create.update(cx, |this, cx| {
                             this.create_active_journal(window, cx);
-                        });
-                    }),
-                    on_add_memory: Box::new(move |window, cx| {
-                        v_mem.update(cx, |this, cx| {
-                            this.insert_image_via_picker(window, cx);
                         });
                     }),
                     on_select_mood: Arc::new(move |score, window, cx| {
@@ -2694,17 +3084,15 @@ impl Render for NotepadWindow {
 
         let vt_menu = view_handle.clone();
         let vt_apply = view_handle.clone();
+        let vt_wheel = view_handle.clone();
+        let vt_slider = view_handle.clone();
         let vt_clear = view_handle.clone();
         let vt_img = view_handle.clone();
         let vt_raw = view_handle.clone();
-        let vt_font = view_handle.clone();
-        let vt_size = view_handle.clone();
-        let vt_text_c = view_handle.clone();
-        let vt_acc_c = view_handle.clone();
-        let vt_theme = view_handle.clone();
 
         let format_toolbar_visible =
             !show_locked_card && (!self.journals_active || self.journal_editor.is_some());
+        let active_style_for_toggle = active_style.clone();
         let format_toolbar_el = format_toolbar_visible.then(|| {
             render_format_toolbar(
                 &mut self.format_toolbar,
@@ -2714,23 +3102,28 @@ impl Render for NotepadWindow {
                     config: &config_snap,
                     theme: &theme,
                 },
-                _window,
+                window,
                 cx,
                 FormatToolbarActions {
                     on_toggle_menu: Arc::new(move |menu, _w, cx| {
+                        let style_snap = active_style_for_toggle.clone();
                         vt_menu.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu =
-                                if this.format_toolbar.active_menu == Some(menu) {
-                                    None
-                                } else {
-                                    Some(menu)
-                                };
+                            if this.format_toolbar.active_menu == Some(menu) {
+                                this.format_toolbar.close_menu();
+                            } else {
+                                this.format_toolbar.active_menu = Some(menu);
+                                this.format_toolbar.color_picker.synced_for_menu = None;
+                                this.format_toolbar
+                                    .sync_picker_for_menu(menu, &style_snap, cx);
+                            }
                             cx.notify();
                         });
                     }),
-                    on_apply_style: Arc::new(move |patch, window, cx| {
+                    on_apply_style: Arc::new(move |patch, close_menu, window, cx| {
                         vt_apply.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            if close_menu {
+                                this.format_toolbar.close_menu();
+                            }
                             if let Some(ed) = this.active_editor_entity() {
                                 ed.update(cx, |e, cx| {
                                     e.apply_style_patch(&patch, window, cx);
@@ -2740,9 +3133,21 @@ impl Render for NotepadWindow {
                             cx.notify();
                         });
                     }),
+                    on_wheel_mouse_down: Arc::new(move |pos, is_hl, _w, cx| {
+                        vt_wheel.update(cx, |this, cx| {
+                            this.format_toolbar.begin_wheel_drag(pos, is_hl, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_slider_mouse_down: Arc::new(move |pos, is_hl, _w, cx| {
+                        vt_slider.update(cx, |this, cx| {
+                            this.format_toolbar.begin_value_drag(pos, is_hl, cx);
+                            cx.notify();
+                        });
+                    }),
                     on_clear_style: Box::new(move |window, cx| {
                         vt_clear.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            this.format_toolbar.close_menu();
                             if let Some(ed) = this.active_editor_entity() {
                                 ed.update(cx, |e, cx| {
                                     e.clear_selection_style(window, cx);
@@ -2754,63 +3159,17 @@ impl Render for NotepadWindow {
                     }),
                     on_insert_image: Box::new(move |window, cx| {
                         vt_img.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            this.format_toolbar.close_menu();
                             this.insert_image_via_picker(window, cx);
                         });
                     }),
                     on_toggle_raw_mode: Box::new(move |window, cx| {
                         vt_raw.update(cx, |this, cx| {
-                            this.format_toolbar.active_menu = None;
+                            this.format_toolbar.close_menu();
                             if let Some(ed) = this.active_editor_entity() {
                                 ed.update(cx, |e, cx| e.toggle_raw_mode(window, cx));
                             }
                             cx.notify();
-                        });
-                    }),
-                    on_set_default_font: Arc::new(move |font_name, _w, cx| {
-                        vt_font.update(cx, |_this, cx| {
-                            cx.update_global::<Config, _>(|cfg, _| {
-                                cfg.editor_font_family = font_name;
-                                cfg.persist();
-                            });
-                            cx.notify();
-                        });
-                    }),
-                    on_set_default_size: Arc::new(move |size_px, _w, cx| {
-                        vt_size.update(cx, |_this, cx| {
-                            cx.update_global::<Config, _>(|cfg, _| {
-                                cfg.editor_font_size = size_px;
-                                cfg.editor_line_height = (size_px * 1.55).round().max(20.0);
-                                cfg.persist();
-                            });
-                            cx.notify();
-                        });
-                    }),
-                    on_set_default_text_color: Arc::new(move |hex_opt, _w, cx| {
-                        vt_text_c.update(cx, |_this, cx| {
-                            let stored = cx.update_global::<Config, _>(|cfg, _| {
-                                cfg.editor_text_color = hex_opt;
-                                cfg.persist();
-                                cfg.0.clone()
-                            });
-                            cx.set_global(Theme::with_config(&stored));
-                            cx.notify();
-                        });
-                    }),
-                    on_set_default_accent_color: Arc::new(move |hex_opt, _w, cx| {
-                        vt_acc_c.update(cx, |_this, cx| {
-                            let stored = cx.update_global::<Config, _>(|cfg, _| {
-                                cfg.editor_accent_color = hex_opt;
-                                cfg.persist();
-                                cfg.0.clone()
-                            });
-                            cx.set_global(Theme::with_config(&stored));
-                            cx.notify();
-                        });
-                    }),
-                    on_toggle_theme: Box::new(move |window, cx| {
-                        vt_theme.update(cx, |this, cx| {
-                            this.on_toggle_theme(&ToggleTheme, window, cx);
                         });
                     }),
                 },
@@ -2842,10 +3201,11 @@ impl Render for NotepadWindow {
         let nl_restore = view_handle.clone();
         let nl_del_trash = view_handle.clone();
         let nl_empty_trash = view_handle.clone();
-        let nl_insights = view_handle.clone();
         let nl_key = view_handle.clone();
+        let mut note_list_render = self.note_list.clone();
+        note_list_render.is_open = pane_layout.show_note_list;
         let note_list_el = render_note_list_pane(
-            &self.note_list,
+            &note_list_render,
             &self.workspace_index,
             &self.trash_items,
             active_card_path.as_ref(),
@@ -2980,11 +3340,6 @@ impl Render for NotepadWindow {
                         }
                     });
                 }),
-                on_open_insights: Box::new(move |window, cx| {
-                    nl_insights.update(cx, |this, cx| {
-                        this.open_mood_insights_modal(Some(30), window, cx);
-                    });
-                }),
                 on_key_down: Box::new(move |ev, _, cx| {
                     nl_key.update(cx, |this, cx| {
                         if !this.note_list.search_active {
@@ -3025,7 +3380,6 @@ impl Render for NotepadWindow {
         let prop_cats = cx.global::<Config>().favorite_categories.clone();
         let vp_close = view_handle.clone();
         let vp_fav = view_handle.clone();
-        let vp_raw = view_handle.clone();
         let vp_patch = view_handle.clone();
         let vp_focus = view_handle.clone();
         let vp_commit = view_handle.clone();
@@ -3034,23 +3388,21 @@ impl Render for NotepadWindow {
         let vp_res_rev = view_handle.clone();
         let vp_open_rel = view_handle.clone();
         let vp_export = view_handle.clone();
-        let vp_lock = view_handle.clone();
-        let vp_relock = view_handle.clone();
         let vp_key = view_handle.clone();
+        let mut properties_render = self.properties.clone();
+        properties_render.is_open = pane_layout.show_properties;
         let properties_el = render_properties_drawer(
-            &self.properties,
+            &properties_render,
             prop_note_ref,
             &prop_meta,
             &prop_cats,
-            raw_mode,
-            is_locked_on_disk,
-            is_temp_unlocked,
             &theme,
             PropertiesDrawerActions {
                 on_close: Box::new(move |_, cx| {
                     vp_close.update(cx, |this, cx| {
                         this.properties.is_open = false;
                         this.properties.active_field = None;
+                        this.properties.reminder_picker_open = false;
                         cx.notify();
                     });
                 }),
@@ -3079,14 +3431,6 @@ impl Render for NotepadWindow {
                             this.refresh_sidebar_entries(cx);
                             cx.notify();
                         }
-                    });
-                }),
-                on_toggle_raw_mode: Box::new(move |window, cx| {
-                    vp_raw.update(cx, |this, cx| {
-                        if let Some(ed) = this.active_editor_entity() {
-                            ed.update(cx, |e, cx| e.toggle_raw_mode(window, cx));
-                        }
-                        cx.notify();
                     });
                 }),
                 on_patch_metadata: Arc::new(move |patch, window, cx| {
@@ -3118,6 +3462,28 @@ impl Render for NotepadWindow {
                     vp_commit.update(cx, |this, cx| {
                         this.commit_drawer_field(field, window, cx);
                     });
+                }),
+                on_reminder_picker: Arc::new({
+                    let vp_rem_picker = view_handle.clone();
+                    move |action, window, cx| {
+                        vp_rem_picker.update(cx, |this, cx| {
+                            let current = this.active_note_metadata(cx).reminder;
+                            if let Some(ts) = this
+                                .properties
+                                .apply_reminder_picker_action(action, current.as_deref())
+                            {
+                                this.patch_active_note_metadata(
+                                    &NoteMetadataPatch {
+                                        reminder: Some(Some(ts)),
+                                        ..Default::default()
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                            cx.notify();
+                        });
+                    }
                 }),
                 on_move_to_trash: Box::new(move |window, cx| {
                     vp_trash.update(cx, |this, cx| {
@@ -3190,38 +3556,6 @@ impl Render for NotepadWindow {
                 on_export_note: Arc::new(move |fmt, window, cx| {
                     vp_export.update(cx, |this, cx| {
                         this.export_active_note(fmt, window, cx);
-                    });
-                }),
-                on_request_lock_note: Box::new(move |window, cx| {
-                    vp_lock.update(cx, |this, cx| {
-                        let modal = NoteLockModalState::new(this.journals_active, cx);
-                        window.focus(&modal.focus, cx);
-                        this.note_lock_modal = Some(modal);
-                        cx.notify();
-                    });
-                }),
-                on_relock_temp_note: Box::new(move |window, cx| {
-                    vp_relock.update(cx, |this, cx| {
-                        if let Some((canon, _, _)) = this.active_locked_disk_note(cx) {
-                            this.temp_unlocked_notes.remove(&canon);
-                            if this.journals_active {
-                                this.load_journal_for_date(this.journal.selected_date, window, cx);
-                            } else if let Some(note_entity) =
-                                this.workspace.read(cx).active_note().cloned()
-                            {
-                                let mtime = std::fs::metadata(&canon).and_then(|m| m.modified()).ok();
-                                note_entity.update(cx, |note, _| {
-                                    note.reload_from_disk(
-                                        "🔒 Locked note",
-                                        default_line_ending(),
-                                        mtime,
-                                    );
-                                });
-                            }
-                            window.focus(&this.locked_note_unlock.focus, cx);
-                            this.toast_message = Some("Locked note view again.".to_owned());
-                            cx.notify();
-                        }
                     });
                 }),
                 on_key_down: Box::new(move |ev, window, cx| {
@@ -3372,6 +3706,7 @@ impl Render for NotepadWindow {
         root = root
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .w_full()
@@ -3387,24 +3722,48 @@ impl Render for NotepadWindow {
                             .min_h_0()
                             .overflow_hidden()
                             .children(due_reminder_el)
-                            .children(format_toolbar_el)
+                            .when(pane_layout.show_chrome, |el| el.children(format_toolbar_el))
                             .child(main_pane),
                     )
-                    .child(properties_el),
+                    .child(properties_el)
+                    .when(self.zen_mode, |el| {
+                        let vz = view_handle.clone();
+                        el.child(
+                            div()
+                                .id("zen-exit-pill")
+                                .absolute()
+                                .top(px(14.0))
+                                .right(px(18.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .rounded_full()
+                                .bg(theme.bg_elevated)
+                                .border_1()
+                                .border_color(theme.border_subtle)
+                                .text_size(px(11.5))
+                                .text_color(theme.text_secondary)
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(theme.bg_tab_hover))
+                                .on_click(move |_, w, cx| {
+                                    vz.update(cx, |this, cx| this.toggle_zen_mode(w, cx));
+                                })
+                                .child(lucide_icon(FolioIcon::Minimize2, 13.0, theme.text_secondary))
+                                .child("Exit Zen · Esc"),
+                        )
+                    }),
             )
-            .child(status_bar);
+            .when(pane_layout.show_chrome, |el| el.child(status_bar));
 
         if let Some(ins_state) = &self.mood_insights_modal {
-            let daily_cfg = cx.global::<Config>().daily_reminder;
             let vi_close = view_handle.clone();
             let vi_win = view_handle.clone();
             let vi_open = view_handle.clone();
-            let vi_toggle = view_handle.clone();
-            let vi_hour = view_handle.clone();
             let vi_key = view_handle.clone();
             root = root.child(render_mood_insights_modal(
                 ins_state,
-                &daily_cfg,
                 &theme,
                 MoodInsightsActions {
                     on_close: Rc::new(move |window, cx| {
@@ -3424,26 +3783,6 @@ impl Render for NotepadWindow {
                             this.mood_insights_modal = None;
                             let base = journal_base_folder(&cx.global::<Config>().sync);
                             this.open_card_path(base.join(rel), window, cx);
-                        });
-                    }),
-                    on_toggle_daily_reminder: Box::new(move |_, cx| {
-                        vi_toggle.update(cx, |this, cx| {
-                            cx.update_global::<Config, _>(|cfg, _| {
-                                cfg.daily_reminder.enabled = !cfg.daily_reminder.enabled;
-                                cfg.persist();
-                            });
-                            this.refresh_sidebar_entries(cx);
-                            cx.notify();
-                        });
-                    }),
-                    on_cycle_reminder_hour: Box::new(move |_, cx| {
-                        vi_hour.update(cx, |this, cx| {
-                            cx.update_global::<Config, _>(|cfg, _| {
-                                cfg.daily_reminder.hour = (cfg.daily_reminder.hour + 1) % 24;
-                                cfg.persist();
-                            });
-                            this.refresh_sidebar_entries(cx);
-                            cx.notify();
                         });
                     }),
                     on_key_down: Box::new(move |ev, window, cx| {
@@ -3466,6 +3805,7 @@ impl Render for NotepadWindow {
             let vm_close_lb = view_handle.clone();
             let vm_step = view_handle.clone();
             let vm_open_parent = view_handle.clone();
+            let vm_ctx = view_handle.clone();
             let vm_clear = view_handle.clone();
             let vm_key = view_handle.clone();
             root = root.child(render_memory_gallery_modal(
@@ -3482,6 +3822,7 @@ impl Render for NotepadWindow {
                     on_open_lightbox: Rc::new(move |idx, _, cx| {
                         vm_open_lb.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
+                                m.context_menu = None;
                                 m.lightbox_index = Some(idx);
                             }
                             cx.notify();
@@ -3490,6 +3831,7 @@ impl Render for NotepadWindow {
                     on_close_lightbox: Box::new(move |_, cx| {
                         vm_close_lb.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
+                                m.context_menu = None;
                                 m.lightbox_index = None;
                             }
                             cx.notify();
@@ -3498,6 +3840,7 @@ impl Render for NotepadWindow {
                     on_step_lightbox: Rc::new(move |delta, _, cx| {
                         vm_step.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
+                                m.context_menu = None;
                                 let len = m.filtered_items().len();
                                 if len > 0
                                     && let Some(cur) = m.lightbox_index
@@ -3515,10 +3858,51 @@ impl Render for NotepadWindow {
                             this.open_card_path(p, window, cx);
                         });
                     }),
+                    on_context_action: Rc::new(move |action, window, cx| {
+                        vm_ctx.update(cx, |this, cx| match action {
+                            GalleryContextAction::OpenMenu(item, pos) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = Some((item, pos));
+                                }
+                                cx.notify();
+                            }
+                            GalleryContextAction::CloseMenu => {
+                                if let Some(m) = &mut this.memory_gallery_modal
+                                    && m.context_menu.is_some()
+                                {
+                                    m.context_menu = None;
+                                    cx.notify();
+                                }
+                            }
+                            GalleryContextAction::ShareCopyImage(item) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = None;
+                                }
+                                this.copy_gallery_image_to_clipboard(&item, cx);
+                            }
+                            GalleryContextAction::SaveImageAs(item) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = None;
+                                }
+                                this.save_gallery_image_as(item, cx);
+                            }
+                            GalleryContextAction::RevealInExplorer(item) => {
+                                if let Some(m) = &mut this.memory_gallery_modal {
+                                    m.context_menu = None;
+                                }
+                                this.reveal_gallery_image(&item, cx);
+                            }
+                            GalleryContextAction::OpenNote(path) => {
+                                this.memory_gallery_modal = None;
+                                this.open_card_path(path, window, cx);
+                            }
+                        });
+                    }),
                     on_clear_filter: Box::new(move |_, cx| {
                         vm_clear.update(cx, |this, cx| {
                             if let Some(m) = &mut this.memory_gallery_modal {
                                 m.filter.clear();
+                                m.context_menu = None;
                                 m.lightbox_index = None;
                             }
                             cx.notify();
@@ -3529,6 +3913,10 @@ impl Render for NotepadWindow {
                             if ev.keystroke.key == "escape" {
                                 cx.stop_propagation();
                                 if let Some(m) = &mut this.memory_gallery_modal
+                                    && m.context_menu.is_some()
+                                {
+                                    m.context_menu = None;
+                                } else if let Some(m) = &mut this.memory_gallery_modal
                                     && m.lightbox_index.is_some()
                                 {
                                     m.lightbox_index = None;
@@ -3737,8 +4125,35 @@ impl Render for NotepadWindow {
             root = root.child(modal_el);
         }
 
-        if let Some(modal_state) = &self.sync_modal {
-            let sync_cfg = &cx.global::<Config>().sync;
+        if let Some(settings_state) = &self.settings_modal {
+            let cfg_snap = cx.global::<Config>().0.clone();
+            let fonts_snap = self.format_toolbar.fonts_list(window);
+            let trash_len = self.trash_items.len();
+
+            let vs_close = view_handle.clone();
+            let vs_cat = view_handle.clone();
+            let vs_theme = view_handle.clone();
+            let vs_font = view_handle.clone();
+            let vs_size = view_handle.clone();
+            let vs_tc = view_handle.clone();
+            let vs_acc = view_handle.clone();
+            let vs_tab = view_handle.clone();
+            let vs_rem_t = view_handle.clone();
+            let vs_rem_h = view_handle.clone();
+            let vs_rem_m = view_handle.clone();
+            let vs_zip = view_handle.clone();
+            let vs_trash = view_handle.clone();
+            let vs_key = view_handle.clone();
+            let vs_upd_check = view_handle.clone();
+            let vs_upd_auto = view_handle.clone();
+            let vs_upd_launch = view_handle.clone();
+
+            let va_save = view_handle.clone();
+            let va_toggle = view_handle.clone();
+            let va_idle = view_handle.clone();
+            let va_lock_now = view_handle.clone();
+            let va_clear = view_handle.clone();
+
             let v_folder = view_handle.clone();
             let v_select = view_handle.clone();
             let v_paste = view_handle.clone();
@@ -3747,185 +4162,175 @@ impl Render for NotepadWindow {
             let v_pat = view_handle.clone();
             let v_sync = view_handle.clone();
             let v_disc = view_handle.clone();
-            let v_close = view_handle.clone();
-            let v_key = view_handle.clone();
 
-            let actions = SyncModalActions {
-                on_choose_folder: Box::new(move |_window, cx| {
-                    let rx = cx.prompt_for_paths(PathPromptOptions {
-                        files: false,
-                        directories: true,
-                        multiple: false,
-                        prompt: Some("Choose local SyncFolder".into()),
-                    });
-                    let view = v_folder.clone();
-                    cx.spawn(async move |cx| {
-                        if let Ok(Ok(Some(paths))) = rx.await
-                            && let Some(dir) = paths.into_iter().next()
-                        {
-                            view.update(cx, |this, cx| {
-                                if let Some(modal) = &mut this.sync_modal {
-                                    modal.sync_folder = dir;
-                                }
-                                cx.notify();
-                            });
-                        }
-                    })
-                    .detach();
-                }),
-                on_select_field: Arc::new(move |field, window, cx| {
-                    v_select.update(cx, |this, cx| {
-                        if let Some(modal) = &mut this.sync_modal {
-                            modal.active_field = Some(field);
-                            window.focus(&modal.focus_handle, cx);
-                        }
-                        cx.notify();
-                    });
-                }),
-                on_paste_field: Arc::new(move |field, _window, cx| {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        let cleaned = text.trim().to_owned();
-                        v_paste.update(cx, |this, cx| {
-                            if let Some(modal) = &mut this.sync_modal {
-                                match field {
-                                    ModalField::RepoName => modal.repo_name = cleaned,
-                                    ModalField::PatToken => modal.pat_input = cleaned,
-                                }
-                            }
-                            cx.notify();
-                        });
-                    }
-                }),
-                on_find_repos: Box::new(move |window, cx| {
-                    v_find.update(cx, |this, cx| this.find_repos_from_modal(window, cx));
-                }),
-                on_pick_repo: Arc::new(move |repo_name, _window, cx| {
-                    v_pick.update(cx, |this, cx| {
-                        if let Some(modal) = &mut this.sync_modal {
-                            modal.repo_name = repo_name;
-                            modal.error_message = None;
-                        }
-                        cx.notify();
-                    });
-                }),
-                on_connect_pat: Box::new(move |window, cx| {
-                    v_pat.update(cx, |this, cx| this.connect_pat_from_modal(window, cx));
-                }),
-                on_sync_now: Box::new(move |window, cx| {
-                    v_sync.update(cx, |this, cx| this.trigger_manual_sync(window, cx));
-                }),
-                on_disconnect: Box::new(move |window, cx| {
-                    v_disc.update(cx, |this, cx| this.disconnect_from_modal(window, cx));
-                }),
+            let settings_actions = SettingsModalActions {
                 on_close: Box::new(move |window, cx| {
-                    v_close.update(cx, |this, cx| this.close_sync_modal(window, cx));
+                    vs_close.update(cx, |this, cx| this.close_settings_modal(window, cx));
                 }),
-                on_key_down: Box::new(move |event, window, cx| {
-                    cx.stop_propagation();
-                    v_key.update(cx, |this, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.close_sync_modal(window, cx);
-                            return;
+                on_select_category: Rc::new(move |cat, window, cx| {
+                    vs_cat.update(cx, |this, cx| {
+                        if let Some(s) = &mut this.settings_modal {
+                            s.active_category = cat;
+                            window.focus(&s.focus, cx);
                         }
-                        if let Some(modal) = &mut this.sync_modal
-                            && modal.handle_key_down(event)
-                        {
-                            cx.notify();
+                        cx.notify();
+                    });
+                }),
+                on_toggle_theme: Box::new(move |window, cx| {
+                    vs_theme.update(cx, |this, cx| {
+                        this.on_toggle_theme(&ToggleTheme, window, cx);
+                    });
+                }),
+                on_set_default_font: Arc::new(move |font_name, _w, cx| {
+                    vs_font.update(cx, |_this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.editor_font_family = font_name;
+                            cfg.persist();
+                        });
+                        cx.notify();
+                    });
+                }),
+                on_set_default_size: Arc::new(move |size_px, _w, cx| {
+                    vs_size.update(cx, |_this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.editor_font_size = size_px;
+                            cfg.editor_line_height = (size_px * 1.55).round().max(20.0);
+                            cfg.persist();
+                        });
+                        cx.notify();
+                    });
+                }),
+                on_set_default_text_color: Arc::new(move |hex_opt, _w, cx| {
+                    vs_tc.update(cx, |_this, cx| {
+                        let stored = cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.editor_text_color = hex_opt;
+                            cfg.persist();
+                            cfg.0.clone()
+                        });
+                        cx.set_global(Theme::with_config(&stored));
+                        cx.notify();
+                    });
+                }),
+                on_set_default_accent_color: Arc::new(move |hex_opt, _w, cx| {
+                    vs_acc.update(cx, |_this, cx| {
+                        let stored = cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.editor_accent_color = hex_opt;
+                            cfg.persist();
+                            cfg.0.clone()
+                        });
+                        cx.set_global(Theme::with_config(&stored));
+                        cx.notify();
+                    });
+                }),
+                on_set_tab_size: Rc::new(move |tab_size, _w, cx| {
+                    vs_tab.update(cx, |_this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.tab_size = tab_size;
+                            cfg.persist();
+                        });
+                        cx.notify();
+                    });
+                }),
+                on_toggle_daily_reminder: Box::new(move |_, cx| {
+                    vs_rem_t.update(cx, |this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.daily_reminder.enabled = !cfg.daily_reminder.enabled;
+                            cfg.persist();
+                        });
+                        this.refresh_sidebar_entries(cx);
+                        cx.notify();
+                    });
+                }),
+                on_step_reminder_hour: Rc::new(move |delta, _, cx| {
+                    vs_rem_h.update(cx, |this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            let cur = cfg.daily_reminder.hour as isize;
+                            cfg.daily_reminder.hour = (cur + delta).rem_euclid(24) as u8;
+                            cfg.persist();
+                        });
+                        this.refresh_sidebar_entries(cx);
+                        cx.notify();
+                    });
+                }),
+                on_set_reminder_minute: Rc::new(move |min, _, cx| {
+                    vs_rem_m.update(cx, |this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.daily_reminder.minute = min;
+                            cfg.persist();
+                        });
+                        this.refresh_sidebar_entries(cx);
+                        cx.notify();
+                    });
+                }),
+                on_export_workspace_zip: Box::new(move |_, cx| {
+                    vs_zip.update(cx, |this, cx| {
+                        this.export_workspace_backup_zip(cx);
+                    });
+                }),
+                on_empty_trash: Box::new(move |_, cx| {
+                    vs_trash.update(cx, |this, cx| {
+                        let base = journal_base_folder(&cx.global::<Config>().sync);
+                        match empty_trash(&base) {
+                            Ok(n) => {
+                                this.refresh_sidebar_entries(cx);
+                                this.toast_message =
+                                    Some(format!("Deleted {n} trashed item(s) forever."));
+                                cx.notify();
+                            }
+                            Err(err) => {
+                                this.toast_message = Some(err.to_string());
+                                cx.notify();
+                            }
                         }
                     });
                 }),
-            };
-
-            root = root.child(render_sync_modal(
-                modal_state,
-                sync_cfg,
-                &self.sync_status,
-                &theme,
-                actions,
-            ));
-        }
-
-        if let Some(note_lock_state) = &self.note_lock_modal {
-            let vn_field = view_handle.clone();
-            let vn_ok = view_handle.clone();
-            let vn_cancel = view_handle.clone();
-            let vn_key = view_handle.clone();
-            root = root.child(render_note_lock_modal(
-                note_lock_state,
-                &theme,
-                NoteLockModalActions {
-                    on_select_field: Rc::new(move |f: NoteLockField, window, cx| {
-                        vn_field.update(cx, |this, cx| {
-                            if let Some(m) = &mut this.note_lock_modal {
-                                m.active_field = f;
-                                window.focus(&m.focus, cx);
+                on_check_for_updates: Box::new(move |window, cx| {
+                    vs_upd_check.update(cx, |this, cx| {
+                        this.start_update_check(true, window, cx);
+                    });
+                }),
+                on_toggle_check_updates_on_startup: Box::new(move |_, cx| {
+                    vs_upd_auto.update(cx, |_this, cx| {
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.check_updates_on_startup = !cfg.check_updates_on_startup;
+                            cfg.persist();
+                        });
+                        cx.notify();
+                    });
+                }),
+                on_toggle_launch_on_startup: Box::new(move |_, cx| {
+                    vs_upd_launch.update(cx, |this, cx| {
+                        let next = !cx.global::<Config>().launch_on_startup;
+                        let mut applied = next;
+                        let mut err_msg = None;
+                        if let Some(exe) = current_exe_path() {
+                            if let Err(err) = apply_startup_launch(next, &exe) {
+                                applied = !next;
+                                err_msg = Some(err);
                             }
-                            cx.notify();
+                        } else if next {
+                            applied = false;
+                            err_msg = Some("Could not find the FOLIO executable path.".to_owned());
+                        }
+                        cx.update_global::<Config, _>(|cfg, _| {
+                            cfg.startup_prompt_answered = true;
+                            cfg.launch_on_startup = applied;
+                            cfg.persist();
                         });
-                    }),
-                    on_confirm: Box::new(move |window, cx| {
-                        vn_ok.update(cx, |this, cx| {
-                            this.confirm_lock_active_note(window, cx);
-                        });
-                    }),
-                    on_cancel: Box::new(move |window, cx| {
-                        vn_cancel.update(cx, |this, cx| {
-                            this.note_lock_modal = None;
-                            this.focus_active_content(window, cx);
-                            cx.notify();
-                        });
-                    }),
-                    on_key_down: Box::new(move |ev, window, cx| {
-                        vn_key.update(cx, |this, cx| {
-                            if ev.keystroke.key == "escape" {
-                                this.note_lock_modal = None;
-                                this.focus_active_content(window, cx);
-                                cx.notify();
-                                return;
-                            }
-                            if ev.keystroke.key == "enter" {
-                                this.confirm_lock_active_note(window, cx);
-                                return;
-                            }
-                            if let Some(m) = &mut this.note_lock_modal
-                                && m.handle_key_down(ev)
-                            {
-                                cx.notify();
-                            }
-                        });
-                    }),
-                },
-            ));
-        }
-
-        if let Some(al_settings) = &self.app_lock_settings_modal {
-            let app_lock_cfg = &cx.global::<Config>().app_lock.clone();
-            let va_close = view_handle.clone();
-            let va_save = view_handle.clone();
-            let va_toggle = view_handle.clone();
-            let va_idle = view_handle.clone();
-            let va_lock_now = view_handle.clone();
-            let va_clear = view_handle.clone();
-            let va_key = view_handle.clone();
-            root = root.child(render_app_lock_settings_modal(
-                al_settings,
-                app_lock_cfg,
-                &theme,
-                AppLockSettingsActions {
-                    on_close: Box::new(move |window, cx| {
-                        va_close.update(cx, |this, cx| {
-                            this.app_lock_settings_modal = None;
-                            this.focus_active_content(window, cx);
-                            cx.notify();
-                        });
-                    }),
-                    on_save_pin: Box::new(move |window, cx| {
+                        if let Some(err) = err_msg {
+                            this.toast_message = Some(err);
+                        }
+                        cx.notify();
+                    });
+                }),
+                app_lock: AppLockSettingsActions {
+                    on_save_pin: Box::new(move |_, cx| {
                         va_save.update(cx, |this, cx| {
-                            let Some(m) = &mut this.app_lock_settings_modal else {
+                            let Some(s) = &mut this.settings_modal else {
                                 return;
                             };
-                            let pin = m.pin_input.clone();
-                            let idle_m = m.idle_minutes;
+                            let pin = s.app_lock.pin_input.clone();
+                            let idle_m = s.app_lock.idle_minutes;
                             let mut res = Ok(());
                             cx.update_global::<Config, _>(|cfg, _| {
                                 if let Err(e) = set_app_pin(&mut cfg.app_lock, &pin) {
@@ -3937,13 +4342,15 @@ impl Render for NotepadWindow {
                             });
                             match res {
                                 Ok(()) => {
-                                    this.app_lock_settings_modal = None;
-                                    this.focus_active_content(window, cx);
+                                    if let Some(s) = &mut this.settings_modal {
+                                        s.app_lock.pin_input.clear();
+                                        s.app_lock.error = None;
+                                    }
                                     this.toast_message = Some("App Lock PIN enabled.".to_owned());
                                 }
                                 Err(msg) => {
-                                    if let Some(m) = &mut this.app_lock_settings_modal {
-                                        m.error = Some(msg);
+                                    if let Some(s) = &mut this.settings_modal {
+                                        s.app_lock.error = Some(msg);
                                     }
                                 }
                             }
@@ -3963,8 +4370,8 @@ impl Render for NotepadWindow {
                     }),
                     on_set_idle_minutes: Rc::new(move |mins, _, cx| {
                         va_idle.update(cx, |this, cx| {
-                            if let Some(m) = &mut this.app_lock_settings_modal {
-                                m.idle_minutes = mins;
+                            if let Some(s) = &mut this.settings_modal {
+                                s.app_lock.idle_minutes = mins;
                             }
                             cx.update_global::<Config, _>(|cfg, _| {
                                 cfg.app_lock.idle_lock_minutes = mins;
@@ -3978,31 +4385,181 @@ impl Render for NotepadWindow {
                             this.engage_app_lock(window, cx);
                         });
                     }),
-                    on_clear_pin: Box::new(move |window, cx| {
+                    on_clear_pin: Box::new(move |_, cx| {
                         va_clear.update(cx, |this, cx| {
                             cx.update_global::<Config, _>(|cfg, _| {
                                 clear_app_pin(&mut cfg.app_lock);
                                 cfg.persist();
                             });
-                            this.app_lock_settings_modal = None;
-                            this.focus_active_content(window, cx);
                             this.toast_message = Some("App Lock PIN removed.".to_owned());
                             cx.notify();
                         });
                     }),
-                    on_key_down: Box::new(move |ev, window, cx| {
-                        va_key.update(cx, |this, cx| {
-                            if ev.keystroke.key == "escape" {
-                                this.app_lock_settings_modal = None;
-                                this.focus_active_content(window, cx);
-                                cx.notify();
-                                return;
-                            }
-                            if let Some(m) = &mut this.app_lock_settings_modal
-                                && m.handle_key_down(ev)
+                },
+                sync: SyncModalActions {
+                    on_choose_folder: Box::new(move |_window, cx| {
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("Choose local SyncFolder".into()),
+                        });
+                        let view = v_folder.clone();
+                        cx.spawn(async move |cx| {
+                            if let Ok(Ok(Some(paths))) = rx.await
+                                && let Some(dir) = paths.into_iter().next()
                             {
-                                cx.notify();
+                                view.update(cx, |this, cx| {
+                                    if let Some(s) = &mut this.settings_modal {
+                                        s.sync.sync_folder = dir;
+                                    }
+                                    cx.notify();
+                                });
                             }
+                        })
+                        .detach();
+                    }),
+                    on_select_field: Arc::new(move |field, window, cx| {
+                        v_select.update(cx, |this, cx| {
+                            if let Some(s) = &mut this.settings_modal {
+                                s.sync.active_field = Some(field);
+                                window.focus(&s.focus, cx);
+                            }
+                            cx.notify();
+                        });
+                    }),
+                    on_paste_field: Arc::new(move |field, _window, cx| {
+                        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                            let cleaned = text.trim().to_owned();
+                            v_paste.update(cx, |this, cx| {
+                                if let Some(s) = &mut this.settings_modal {
+                                    match field {
+                                        ModalField::RepoName => s.sync.repo_name = cleaned,
+                                        ModalField::PatToken => s.sync.pat_input = cleaned,
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }
+                    }),
+                    on_find_repos: Box::new(move |window, cx| {
+                        v_find.update(cx, |this, cx| this.find_repos_from_modal(window, cx));
+                    }),
+                    on_pick_repo: Arc::new(move |repo_name, _window, cx| {
+                        v_pick.update(cx, |this, cx| {
+                            if let Some(s) = &mut this.settings_modal {
+                                s.sync.repo_name = repo_name;
+                                s.sync.error_message = None;
+                            }
+                            cx.notify();
+                        });
+                    }),
+                    on_connect_pat: Box::new(move |window, cx| {
+                        v_pat.update(cx, |this, cx| this.connect_pat_from_modal(window, cx));
+                    }),
+                    on_sync_now: Box::new(move |window, cx| {
+                        v_sync.update(cx, |this, cx| this.trigger_manual_sync(window, cx));
+                    }),
+                    on_disconnect: Box::new(move |window, cx| {
+                        v_disc.update(cx, |this, cx| this.disconnect_from_modal(window, cx));
+                    }),
+                },
+                on_key_down: Box::new(move |ev, window, cx| {
+                    cx.stop_propagation();
+                    vs_key.update(cx, |this, cx| {
+                        if ev.keystroke.key == "escape" {
+                            this.close_settings_modal(window, cx);
+                            return;
+                        }
+                        if let Some(s) = &mut this.settings_modal
+                            && s.handle_key_down(ev)
+                        {
+                            cx.notify();
+                        }
+                    });
+                }),
+            };
+
+            root = root.child(render_settings_modal(
+                settings_state,
+                &cfg_snap,
+                &fonts_snap,
+                &self.sync_status,
+                trash_len,
+                &self.update_status,
+                &theme,
+                settings_actions,
+            ));
+        }
+
+        if let Some(pal_state) = &self.command_palette {
+            let entries = self.palette_entries_for_workspace();
+            let filtered = filter_palette_entries(&entries, &pal_state.query);
+            let vp_close = view_handle.clone();
+            let vp_exec = view_handle.clone();
+            let vp_key = view_handle.clone();
+            let filtered_for_key = filtered.clone();
+            root = root.child(render_command_palette(
+                pal_state,
+                &filtered,
+                &theme,
+                CommandPaletteActions {
+                    on_close: Box::new(move |window, cx| {
+                        vp_close.update(cx, |this, cx| {
+                            this.command_palette = None;
+                            this.focus_active_content(window, cx);
+                            cx.notify();
+                        });
+                    }),
+                    on_execute: Rc::new(move |entry, window, cx| {
+                        let e = entry.clone();
+                        vp_exec.update(cx, |this, cx| {
+                            this.execute_palette_entry(&e, window, cx);
+                        });
+                    }),
+                    on_key_down: Box::new(move |ev, window, cx| {
+                        let items = filtered_for_key.clone();
+                        vp_key.update(cx, |this, cx| {
+                            let outcome = if let Some(pal) = &mut this.command_palette {
+                                pal.handle_key_down(ev, items.len())
+                            } else {
+                                PaletteKeyOutcome::Ignored
+                            };
+                            match outcome {
+                                PaletteKeyOutcome::Close => {
+                                    this.command_palette = None;
+                                    this.focus_active_content(window, cx);
+                                    cx.notify();
+                                }
+                                PaletteKeyOutcome::ExecuteSelected => {
+                                    if let Some(pal) = &this.command_palette
+                                        && let Some(sel) = items.get(pal.selected_index.min(items.len().saturating_sub(1)))
+                                    {
+                                        let entry = sel.clone();
+                                        this.execute_palette_entry(&entry, window, cx);
+                                    }
+                                }
+                                PaletteKeyOutcome::Updated => cx.notify(),
+                                PaletteKeyOutcome::Ignored => {}
+                            }
+                        });
+                    }),
+                },
+            ));
+        }
+
+        if self.startup_launch_prompt && self.app_lock_prompt.is_none() {
+            root = root.child(render_startup_launch_prompt(
+                &theme,
+                StartupLaunchPromptActions {
+                    on_enable: Box::new(move |window, cx| {
+                        vas_yes.update(cx, |this, cx| {
+                            this.answer_startup_prompt(true, window, cx);
+                        });
+                    }),
+                    on_disable: Box::new(move |window, cx| {
+                        vas_no.update(cx, |this, cx| {
+                            this.answer_startup_prompt(false, window, cx);
                         });
                     }),
                 },
@@ -4063,3 +4620,127 @@ impl Render for NotepadWindow {
         root
     }
 }
+
+fn image_format_for_path(path: &Path) -> ImageFormat {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+        Some("gif") => ImageFormat::Gif,
+        Some("webp") => ImageFormat::Webp,
+        Some("svg") => ImageFormat::Svg,
+        _ => ImageFormat::Png,
+    }
+}
+
+fn xml_escape_toast(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn build_windows_toast_script(title: &str, body: &str) -> String {
+    let ps_title = xml_escape_toast(title).replace('\'', "''");
+    let ps_body = xml_escape_toast(body).replace('\'', "''");
+    format!(
+        "$null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime];\
+$null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime];\
+$xml = New-Object Windows.Data.Xml.Dom.XmlDocument;\
+$xml.LoadXml('<toast><visual><binding template=\"ToastText02\"><text id=\"1\">{ps_title}</text><text id=\"2\">{ps_body}</text></binding></visual></toast>');\
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml);\
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($toast)"
+    )
+}
+
+fn dispatch_windows_toast_notification(title: &str, body: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = build_windows_toast_script(title, body);
+        std::thread::spawn(move || {
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (title, body);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn responsive_layout_enforces_zen_mode_and_viewport_breakpoints() {
+        let full = compute_pane_layout(1440.0, false, true, true, true);
+        assert_eq!(
+            full,
+            ResponsivePaneVisibility {
+                show_sidebar: true,
+                show_note_list: true,
+                show_properties: true,
+                show_chrome: true,
+            }
+        );
+
+        let medium = compute_pane_layout(1100.0, false, true, true, true);
+        assert_eq!(
+            medium,
+            ResponsivePaneVisibility {
+                show_sidebar: true,
+                show_note_list: false,
+                show_properties: true,
+                show_chrome: true,
+            }
+        );
+
+        let compact = compute_pane_layout(800.0, false, true, true, true);
+        assert_eq!(
+            compact,
+            ResponsivePaneVisibility {
+                show_sidebar: false,
+                show_note_list: false,
+                show_properties: false,
+                show_chrome: true,
+            }
+        );
+
+        let zen = compute_pane_layout(1440.0, true, true, true, true);
+        assert_eq!(
+            zen,
+            ResponsivePaneVisibility {
+                show_sidebar: false,
+                show_note_list: false,
+                show_properties: false,
+                show_chrome: false,
+            }
+        );
+    }
+
+    #[test]
+    fn windows_toast_script_escapes_xml_and_quotes() {
+        let script = build_windows_toast_script("FOLIO's Reminder", "Pay <tax> & rent");
+        assert!(script.contains("FOLIO&apos;s Reminder"));
+        assert!(script.contains("Pay &lt;tax&gt; &amp; rent"));
+        assert!(script.contains("ToastNotificationManager"));
+    }
+
+    #[test]
+    fn image_format_for_path_maps_extensions() {
+        assert_eq!(image_format_for_path(Path::new("a/b.png")), ImageFormat::Png);
+        assert_eq!(image_format_for_path(Path::new("a/b.JPG")), ImageFormat::Jpeg);
+        assert_eq!(image_format_for_path(Path::new("a/b.jpeg")), ImageFormat::Jpeg);
+        assert_eq!(image_format_for_path(Path::new("a/b.gif")), ImageFormat::Gif);
+        assert_eq!(image_format_for_path(Path::new("a/b.webp")), ImageFormat::Webp);
+    }
+}
+

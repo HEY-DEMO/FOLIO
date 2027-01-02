@@ -22,23 +22,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.CloudQueue
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.IosShare
-import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.ViewAgenda
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -67,8 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.folio.notes.R
 import app.folio.notes.ui.NoteTabUi
+import app.folio.notes.ui.navigation.openTabBadgeLabel
 import app.folio.notes.ui.theme.FolioPalette
-import uniffi.folio_ffi.FolioSyncStatus
 
 @Composable
 fun SidebarToggleGlyph(color: Color, modifier: Modifier = Modifier) {
@@ -94,25 +85,23 @@ fun SidebarToggleGlyph(color: Color, modifier: Modifier = Modifier) {
 @Composable
 fun TopTabBar(
     palette: FolioPalette,
+    destinationTitle: String,
+    subtitle: String,
     tabs: List<NoteTabUi>,
     activeTabId: Long?,
     journalsActive: Boolean,
-    syncStatus: FolioSyncStatus,
     onToggleSidebar: () -> Unit,
-    onToggleListView: () -> Unit,
+    onOpenTabsSheet: () -> Unit,
     onOpenProperties: () -> Unit,
     onOpenJournals: () -> Unit,
-    onSelectTab: (Long) -> Unit,
-    onCloseTab: (Long) -> Unit,
     onNewNote: () -> Unit,
-    onOpenSyncModal: () -> Unit,
-    onToggleTheme: () -> Unit,
+    onOpenSettings: () -> Unit,
     onOpenExternalSaf: () -> Unit,
     onSaveActive: () -> Unit,
     onExportSaf: () -> Unit,
-    onSyncNow: () -> Unit,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
+    val tabsBadge = openTabBadgeLabel(tabs.size)
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -120,11 +109,11 @@ fun TopTabBar(
         tonalElevation = 0.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Material 3 App Bar (56dp height, accessible 48dp touch targets)
+            // Material 3 Expressive Top App Bar (56dp+ touch targets, zero phone top tab strip)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
+                    .height(60.dp)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -138,11 +127,12 @@ fun TopTabBar(
 
                 Row(
                     modifier = Modifier
+                        .weight(1f)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(onClick = onOpenJournals)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Image(
                         painter = painterResource(id = R.drawable.folio_logo),
@@ -150,29 +140,50 @@ fun TopTabBar(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .size(28.dp)
-                            .clip(RoundedCornerShape(7.dp)),
+                            .clip(RoundedCornerShape(8.dp)),
                     )
-                    Text(
-                        text = if (journalsActive || tabs.isEmpty()) "Journals" else "FOLIO",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = palette.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = destinationTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (subtitle.isNotBlank()) {
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
+                if (tabsBadge != null) {
+                    Surface(
+                        onClick = onOpenTabsSheet,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = palette.accentSoft,
+                        border = BorderStroke(1.dp, palette.accentPrimary.copy(alpha = 0.5f)),
+                    ) {
+                        Text(
+                            text = tabsBadge,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accentPrimary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
+                    }
+                }
 
-                TopBarSyncPill(
-                    palette = palette,
-                    syncStatus = syncStatus,
-                    onClick = onOpenSyncModal,
-                )
-
-                IconButton(onClick = onToggleListView) {
+                IconButton(onClick = onOpenProperties) {
                     Icon(
-                        imageVector = Icons.Rounded.ViewAgenda,
-                        contentDescription = "Notes & Calendar List",
+                        imageVector = Icons.Rounded.Info,
+                        contentDescription = "Properties",
                         tint = palette.textSecondary,
                     )
                 }
@@ -185,10 +196,10 @@ fun TopTabBar(
                     )
                 }
 
-                IconButton(onClick = onToggleTheme) {
+                IconButton(onClick = onOpenSettings) {
                     Icon(
-                        imageVector = if (palette.isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                        contentDescription = "Toggle theme",
+                        imageVector = Icons.Rounded.Settings,
+                        contentDescription = "Settings",
                         tint = palette.textSecondary,
                     )
                 }
@@ -205,7 +216,7 @@ fun TopTabBar(
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        containerColor = palette.bgTabActive,
+                        containerColor = palette.bgElevated,
                     ) {
                         if (!journalsActive && activeTabId != null) {
                             DropdownMenuItem(
@@ -245,70 +256,11 @@ fun TopTabBar(
                                 onExportSaf()
                             },
                         )
-                        HorizontalDivider(color = palette.borderHairline)
-                        DropdownMenuItem(
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Info, contentDescription = null, tint = palette.textSecondary)
-                            },
-                            text = {
-                                Text("Note Properties", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onOpenProperties()
-                            },
-                        )
-                        DropdownMenuItem(
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Sync, contentDescription = null, tint = palette.accentPrimary)
-                            },
-                            text = {
-                                Text("Sync Now", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onSyncNow()
-                            },
-                        )
                     }
                 }
             }
 
-            // Secondary scrollable tab strip appears whenever Note tabs are open
-            if (tabs.isNotEmpty()) {
-                HorizontalDivider(thickness = 0.5.dp, color = palette.borderHairline)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TabPill(
-                        label = "Journals",
-                        leadingIcon = Icons.Rounded.CalendarMonth,
-                        active = journalsActive,
-                        isDirty = false,
-                        palette = palette,
-                        onClick = onOpenJournals,
-                        onClose = null,
-                    )
-                    tabs.forEach { tab ->
-                        TabPill(
-                            label = tab.title,
-                            leadingIcon = Icons.Rounded.Description,
-                            active = !journalsActive && tab.id == activeTabId,
-                            isDirty = tab.isDirty,
-                            palette = palette,
-                            onClick = { onSelectTab(tab.id) },
-                            onClose = { onCloseTab(tab.id) },
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(thickness = 1.dp, color = palette.borderHairline)
+            HorizontalDivider(thickness = 0.5.dp, color = palette.borderHairline)
         }
     }
 }
@@ -374,52 +326,6 @@ private fun TabPill(
                         .clickable(onClick = onClose),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun TopBarSyncPill(
-    palette: FolioPalette,
-    syncStatus: FolioSyncStatus,
-    onClick: () -> Unit,
-) {
-    val (label, color, icon) = when (syncStatus) {
-        is FolioSyncStatus.NotConnected -> Triple("Login", palette.accentPrimary, Icons.Rounded.CloudOff)
-        is FolioSyncStatus.Syncing -> Triple("Syncing", palette.accentPrimary, Icons.Rounded.Sync)
-        is FolioSyncStatus.Synced -> Triple("Synced", palette.accentPrimary, Icons.Rounded.CloudDone)
-        is FolioSyncStatus.PendingLocal -> Triple("Pending", palette.accentPrimary, Icons.Rounded.CloudQueue)
-        is FolioSyncStatus.OfflinePending -> Triple("Offline", palette.textSecondary, Icons.Rounded.CloudOff)
-        is FolioSyncStatus.Conflict -> Triple("Conflict", palette.statusError, Icons.Rounded.WarningAmber)
-        is FolioSyncStatus.Error -> Triple("Error", palette.statusError, Icons.Rounded.WarningAmber)
-    }
-
-    Surface(
-        modifier = Modifier
-            .padding(end = 4.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(50),
-        color = palette.bgTabActive,
-        border = BorderStroke(1.dp, palette.borderHairline),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = color,
-                modifier = Modifier.size(15.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = color,
-                fontWeight = FontWeight.SemiBold,
-            )
         }
     }
 }

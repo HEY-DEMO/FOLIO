@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use chrono::{Duration, Local, NaiveDate};
 use gpui::{
-    AnyElement, App, Div, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnimationExt, AnyElement, App, Entity, InteractiveElement, IntoElement, ParentElement,
+    SpringAnimation, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
 };
 
 use crate::app::journal::{MOOD_EMOJIS, format_journal_heading, mood_label, week_days_for};
@@ -13,6 +13,18 @@ use crate::app::theme::Theme;
 use crate::storage::config_store::{DEFAULT_FAVORITE_CATEGORY, FavoriteCategory};
 
 use super::editor_view::EditorView;
+use super::icons::{FolioIcon, lucide_icon};
+use super::primitives::FolioSprings;
+
+pub const EDITORIAL_MAX_WIDTH: f32 = 740.0;
+
+pub fn mood_pill_surface(score: u8, selected: bool, theme: &Theme) -> (gpui::Hsla, gpui::Hsla) {
+    if selected {
+        (theme.mood_tint(score), theme.accent_primary)
+    } else {
+        (gpui::hsla(0.0, 0.0, 0.0, 0.0), gpui::hsla(0.0, 0.0, 0.0, 0.0))
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct JournalUiState {
@@ -43,25 +55,10 @@ pub struct JournalViewActions {
     pub on_select_date: DateCallback,
     pub on_jump_today: JournalActionCallback,
     pub on_create_journal: JournalActionCallback,
-    pub on_add_memory: JournalActionCallback,
     pub on_select_mood: MoodCallback,
     pub on_toggle_favorite_default: JournalActionCallback,
     pub on_toggle_favorite_picker: JournalActionCallback,
     pub on_toggle_favorite_category: CategoryCallback,
-}
-
-/// Minimal geometric calendar icon drawn with GPUI primitives (works on all fonts).
-pub fn calendar_glyph(color: gpui::Hsla) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .w(px(14.0))
-        .h(px(13.0))
-        .rounded(px(2.5))
-        .border_1()
-        .border_color(color)
-        .overflow_hidden()
-        .child(div().w_full().h(px(3.5)).border_b_1().border_color(color))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -96,14 +93,15 @@ pub fn render_journal_view(
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(26.0))
-                .rounded(px(5.0))
-                .text_size(px(13.0))
-                .text_color(theme.text_secondary)
+                .size(px(28.0))
+                .rounded(px(7.0))
+                .bg(theme.bg_card)
+                .border_1()
+                .border_color(theme.border_hairline)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, w, cx| (actions.on_prev_week)(w, cx))
-                .child("<"),
+                .child(lucide_icon(FolioIcon::ChevronLeft, 14.0, theme.text_secondary)),
         );
 
     for (idx, day) in days.into_iter().enumerate() {
@@ -116,19 +114,19 @@ pub fn render_journal_view(
             gpui::hsla(0.0, 0.0, 0.0, 0.0)
         };
         let label_color = if is_selected {
-            gpui::rgb(0xFFFFFF).into()
+            theme.accent_on_primary
         } else {
             theme.text_secondary
         };
         let num_color = if is_selected {
-            gpui::rgb(0xFFFFFF).into()
+            theme.accent_on_primary
         } else if day.is_today {
             theme.accent_primary
         } else {
             theme.text_primary
         };
         let dot_color = if is_selected {
-            gpui::rgb(0xFFFFFF).into()
+            theme.accent_on_primary
         } else {
             theme.accent_primary
         };
@@ -141,11 +139,18 @@ pub fn render_journal_view(
                 .items_center()
                 .justify_center()
                 .flex_1()
-                .min_w(px(36.0))
-                .max_w(px(64.0))
+                .min_w(px(38.0))
+                .max_w(px(66.0))
                 .py(px(6.0))
-                .rounded(px(7.0))
+                .rounded(px(9.0))
                 .bg(bg)
+                .when(!is_selected, |el| {
+                    el.border_1().border_color(if day.is_today {
+                        theme.accent_soft
+                    } else {
+                        gpui::hsla(0.0, 0.0, 0.0, 0.0)
+                    })
+                })
                 .cursor_pointer()
                 .when(!is_selected, |el| el.hover(move |s| s.bg(hover)))
                 .on_click(move |_, w, cx| on_select(date, w, cx))
@@ -157,14 +162,14 @@ pub fn render_journal_view(
                 )
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(13.0))
                         .text_color(num_color)
                         .child(day.day_num.to_string()),
                 )
                 .child(
                     div()
-                        .mt(px(2.0))
-                        .size(px(4.0))
+                        .mt(px(3.0))
+                        .size(px(4.5))
                         .rounded_full()
                         .when(day.has_journal, |el| el.bg(dot_color)),
                 ),
@@ -177,14 +182,15 @@ pub fn render_journal_view(
             .flex()
             .items_center()
             .justify_center()
-            .size(px(26.0))
-            .rounded(px(5.0))
-            .text_size(px(13.0))
-            .text_color(theme.text_secondary)
+            .size(px(28.0))
+            .rounded(px(7.0))
+            .bg(theme.bg_card)
+            .border_1()
+            .border_color(theme.border_hairline)
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(move |_, w, cx| (actions.on_next_week)(w, cx))
-            .child(">"),
+            .child(lucide_icon(FolioIcon::ChevronRight, 14.0, theme.text_secondary)),
     );
 
     // 2. Date header + dedicated top Mood section
@@ -192,12 +198,12 @@ pub fn render_journal_view(
         .flex()
         .items_center()
         .gap(px(4.0))
-        .px(px(8.0))
+        .px(px(10.0))
         .py(px(5.0))
-        .rounded(px(8.0))
-        .bg(theme.bg_chrome)
+        .rounded(px(10.0))
+        .bg(theme.bg_card)
         .border_1()
-        .border_color(theme.border_hairline)
+        .border_color(theme.border_subtle)
         .child(
             div()
                 .pr(px(4.0))
@@ -212,33 +218,33 @@ pub fn render_journal_view(
     for (score, emoji) in MOOD_EMOJIS {
         let is_selected = current_mood == Some(score);
         let on_mood = actions.on_select_mood.clone();
-        let bg = if is_selected {
-            theme.bg_tab_active
+        let (bg, border) = mood_pill_surface(score, is_selected, theme);
+        let pill = div()
+            .id(("journal-mood", score as usize))
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(28.0))
+            .rounded(px(7.0))
+            .bg(bg)
+            .border_1()
+            .border_color(border)
+            .text_size(px(16.0))
+            .when(!is_selected, |el| {
+                el.opacity(0.6).hover(move |s| s.opacity(1.0).bg(hover))
+            })
+            .cursor_pointer()
+            .on_click(move |_, w, cx| on_mood(score, w, cx))
+            .child(emoji);
+        if is_selected {
+            mood_strip = mood_strip.child(pill.with_spring(
+                ("journal-mood-pop", score as usize),
+                SpringAnimation::new(FolioSprings::POP).to(1.0).from(0.84),
+                |el, scale| el.size(px(28.0 * scale)),
+            ));
         } else {
-            gpui::hsla(0.0, 0.0, 0.0, 0.0)
-        };
-        let border = if is_selected {
-            theme.accent_primary
-        } else {
-            gpui::hsla(0.0, 0.0, 0.0, 0.0)
-        };
-        mood_strip = mood_strip.child(
-            div()
-                .id(("journal-mood", score as usize))
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(28.0))
-                .rounded(px(6.0))
-                .bg(bg)
-                .border_1()
-                .border_color(border)
-                .text_size(px(16.0))
-                .when(!is_selected, |el| el.opacity(0.55).hover(move |s| s.opacity(1.0).bg(hover)))
-                .cursor_pointer()
-                .on_click(move |_, w, cx| on_mood(score, w, cx))
-                .child(emoji),
-        );
+            mood_strip = mood_strip.child(pill);
+        }
     }
 
     let has_custom_categories = favorite_categories
@@ -255,19 +261,19 @@ pub fn render_journal_view(
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .px(px(9.0))
-                .py(px(5.5))
+                .px(px(10.0))
+                .py(px(6.0))
                 .rounded(px(8.0))
                 .bg(if is_fav {
-                    theme.bg_tab_active
+                    theme.accent_soft
                 } else {
-                    theme.bg_chrome
+                    theme.bg_card
                 })
                 .border_1()
                 .border_color(if is_fav {
                     theme.accent_primary
                 } else {
-                    theme.border_hairline
+                    theme.border_subtle
                 })
                 .text_size(px(12.0))
                 .text_color(if is_fav {
@@ -284,7 +290,15 @@ pub fn render_journal_view(
                         (actions.on_toggle_favorite_default)(w, cx);
                     }
                 })
-                .child(if is_fav { "★" } else { "☆" })
+                .child(lucide_icon(
+                    FolioIcon::Star,
+                    13.5,
+                    if is_fav {
+                        theme.accent_primary
+                    } else {
+                        theme.text_secondary
+                    },
+                ))
                 .child(if is_fav { "Favorited" } else { "Favorite" }),
         )
         .when(state.fav_picker_open && has_custom_categories, |el| {
@@ -340,30 +354,24 @@ pub fn render_journal_view(
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .on_click(move |_, w, cx| on_cat(name_cb.clone(), w, cx))
-                        .child(if checked { "☑" } else { "☐" })
+                        .child(lucide_icon(
+                            if checked {
+                                FolioIcon::CheckSquare
+                            } else {
+                                FolioIcon::Square
+                            },
+                            13.0,
+                            if checked {
+                                theme.accent_primary
+                            } else {
+                                theme.text_secondary
+                            },
+                        ))
                         .child(cat_name),
                 );
             }
             el.child(menu)
         });
-
-    let add_memory_btn = div()
-        .id("journal-add-memory-btn")
-        .flex()
-        .items_center()
-        .gap(px(5.0))
-        .px(px(9.0))
-        .py(px(5.5))
-        .rounded(px(8.0))
-        .bg(theme.bg_chrome)
-        .border_1()
-        .border_color(theme.border_hairline)
-        .text_size(px(12.0))
-        .text_color(theme.text_primary)
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .on_click(move |_, w, cx| (actions.on_add_memory)(w, cx))
-        .child("🖼 Add Memory");
 
     let header_row = div()
         .flex()
@@ -379,17 +387,18 @@ pub fn render_journal_view(
                 .gap(px(12.0))
                 .child(
                     div()
-                        .text_size(px(30.0))
+                        .text_size(px(28.0))
                         .text_color(theme.text_primary)
                         .child(heading),
                 )
                 .child(
                     div()
                         .id("journal-today-btn")
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .rounded(px(4.0))
-                        .text_size(px(14.0))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(6.0))
+                        .bg(theme.accent_soft)
+                        .text_size(px(12.5))
                         .text_color(theme.accent_primary)
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
@@ -408,11 +417,10 @@ pub fn render_journal_view(
                 .items_center()
                 .gap(px(8.0))
                 .child(mood_strip)
-                .child(add_memory_btn)
                 .child(fav_button),
         );
 
-    // 3. Journal body: either embedded EditorView or dashed empty-state card
+    // 3. Journal body: either embedded EditorView or editorial empty-state card
     let body: AnyElement = if let Some(ed) = editor {
         div()
             .flex()
@@ -421,20 +429,22 @@ pub fn render_journal_view(
             .w_full()
             .min_w_0()
             .min_h_0()
-            .rounded(px(8.0))
+            .rounded(px(12.0))
             .border_1()
-            .border_color(theme.border_hairline)
+            .border_color(theme.border_subtle)
             .overflow_hidden()
             .child(ed)
             .into_any_element()
     } else {
         div()
+            .id("journal-empty-card")
             .w_full()
-            .h(px(220.0))
-            .rounded(px(10.0))
+            .h(px(230.0))
+            .rounded(px(12.0))
+            .bg(theme.bg_card)
             .border_1()
             .border_dashed()
-            .border_color(theme.border_hairline)
+            .border_color(theme.border_subtle)
             .flex()
             .flex_col()
             .items_center()
@@ -445,26 +455,26 @@ pub fn render_journal_view(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(34.0))
+                    .size(px(40.0))
                     .rounded_full()
-                    .bg(theme.bg_tab_active)
-                    .child(calendar_glyph(theme.text_secondary)),
+                    .bg(theme.accent_soft)
+                    .child(lucide_icon(FolioIcon::CalendarDays, 18.0, theme.accent_primary)),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(13.5))
                     .text_color(theme.text_secondary)
-                    .child("No Journal"),
+                    .child("No Journal for this day"),
             )
             .child(
                 div()
                     .id("create-daily-journal-btn")
-                    .px(px(14.0))
-                    .py(px(7.0))
-                    .rounded(px(6.0))
+                    .px(px(16.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
                     .bg(theme.accent_primary)
                     .text_size(px(12.5))
-                    .text_color(gpui::rgb(0xFFFFFF))
+                    .text_color(theme.accent_on_primary)
                     .cursor_pointer()
                     .hover(|s| s.opacity(0.9))
                     .on_click(move |_, w, cx| (actions.on_create_journal)(w, cx))
@@ -489,7 +499,7 @@ pub fn render_journal_view(
             div()
                 .flex_1()
                 .w_full()
-                .max_w(px(780.0))
+                .max_w(px(EDITORIAL_MAX_WIDTH))
                 .min_w_0()
                 .min_h_0()
                 .pt(px(14.0))
@@ -504,3 +514,22 @@ pub fn render_journal_view(
 pub fn shift_week(anchor: NaiveDate, weeks: i64) -> NaiveDate {
     anchor + Duration::weeks(weeks)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_view_exposes_editorial_measure_and_semantic_mood_pill_surface() {
+        assert!((EDITORIAL_MAX_WIDTH - 740.0).abs() < f32::EPSILON);
+        let dark = Theme::dark();
+        let (sel_bg, sel_border) = mood_pill_surface(5, true, &dark);
+        assert_eq!(sel_bg, dark.mood_tint(5));
+        assert_eq!(sel_border, dark.accent_primary);
+
+        let (idle_bg, idle_border) = mood_pill_surface(5, false, &dark);
+        assert_eq!(idle_bg.a, 0.0);
+        assert_eq!(idle_border.a, 0.0);
+    }
+}
+

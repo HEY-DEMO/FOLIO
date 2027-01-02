@@ -8,15 +8,16 @@ use chrono::{Local, NaiveDate};
 use folio_core::analytics::compute_mood_insights;
 use folio_core::core::buffer::{LineEnding, TextBuffer};
 use folio_core::core::markdown::{
-    ActiveTypingStyle, CalloutKind, DocumentHighlights, DocBlock, ImageAlign, ImageWrap,
-    InlineStyle, InlineStylePatch, TableAlign, TokenKind,
+    ActiveTypingStyle, CalloutKind, DocumentHighlights, DocBlock, ImageAlign, ImageResizeHandle,
+    ImageWrap, InlineStyle, InlineStylePatch, TableAlign, TokenKind,
     apply_inline_style as core_apply_inline_style,
     apply_text_edit_preserving_meta as core_apply_text_edit_preserving_meta,
-    clear_inline_style as core_clear_inline_style, extract_fenced_code_blocks,
+    clear_inline_style as core_clear_inline_style,
+    compute_memory_resize as core_compute_memory_resize, extract_fenced_code_blocks,
     extract_markdown_tables, highlight_document, insert_image_at,
     insert_styled_text as core_insert_styled_text, parse_rich_blocks,
     remove_image_anchor as core_remove_image_anchor, serialize_image_tag, split_folio_meta,
-    toggle_checklist_at_offset, update_image_attrs, visible_byte_range_after_edit,
+    toggle_checklist_at_offset, update_image_attrs_with_height, visible_byte_range_after_edit,
 };
 use folio_core::export::{
     export_note_html as core_export_note_html,
@@ -24,11 +25,12 @@ use folio_core::export::{
     export_notes_zip as core_export_notes_zip,
 };
 use folio_core::storage::assets::{
-    MemoryImageSource, resolve_markdown_asset_path, save_memory_image, scan_memory_gallery,
+    MemoryImageSource, delete_unreferenced_assets_for_markdowns, resolve_markdown_asset_path,
+    save_memory_image, scan_memory_gallery,
 };
 use folio_core::history::{
-    DiffLineKind, diff_revisions, list_revisions, read_revision, record_revision,
-    restore_revision,
+    DiffLineKind, HISTORY_RETENTION_DAYS, diff_revisions, list_revisions,
+    purge_all_expired_history, read_revision, record_revision, restore_revision,
 };
 use folio_core::index::{
     NoteListFilter, NoteListScope, NoteSortOrder, WorkspaceIndex,
@@ -74,6 +76,10 @@ use folio_core::trash::{
     move_to_trash as core_move_to_trash, purge_expired_trash as core_purge_expired_trash,
     restore_from_trash as core_restore_from_trash,
 };
+use folio_core::updates::{
+    UpdateError, UpdateInfo, UpdatePlatform, check_for_update as core_check_for_update,
+    download_update as core_download_update,
+};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FolioFfiError {
@@ -89,6 +95,8 @@ pub enum FolioFfiError {
     Sync { detail: String },
     #[error("{detail}")]
     Io { detail: String },
+    #[error("update error: {detail}")]
+    Update { detail: String },
 }
 
 impl From<StorageError> for FolioFfiError {
@@ -114,6 +122,14 @@ impl From<StorageError> for FolioFfiError {
             StorageError::Io(e) => Self::Io {
                 detail: e.to_string(),
             },
+        }
+    }
+}
+
+impl From<UpdateError> for FolioFfiError {
+    fn from(err: UpdateError) -> Self {
+        Self::Update {
+            detail: err.to_string(),
         }
     }
 }
@@ -243,6 +259,49 @@ pub struct FolioConfig {
     pub github_username: Option<String>,
     pub auth_mode: Option<FolioAuthMode>,
     pub favorite_categories: Vec<FolioFavoriteCategory>,
+    pub check_updates_on_startup: bool,
+    pub startup_prompt_answered: bool,
+    pub launch_on_startup: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FolioUpdateInfo {
+    pub version: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub asset_url: String,
+    pub checksum_url: Option<String>,
+}
+
+impl From<UpdateInfo> for FolioUpdateInfo {
+    fn from(info: UpdateInfo) -> Self {
+        Self {
+            version: info.version,
+            tag: info.tag,
+            asset_name: info.asset_name,
+            asset_url: info.asset_url,
+            checksum_url: info.checksum_url,
+        }
+    }
+}
+
+impl From<FolioUpdateInfo> for UpdateInfo {
+    fn from(info: FolioUpdateInfo) -> Self {
+        Self {
+            version: info.version,
+            tag: info.tag,
+            asset_name: info.asset_name,
+            asset_url: info.asset_url,
+            checksum_url: info.checksum_url,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FolioDownloadedUpdate {
+    pub path: String,
+    pub version: String,
+    pub asset_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -462,6 +521,37 @@ fn from_ffi_image_align(align: FolioImageAlign) -> ImageAlign {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum FolioImageResizeHandle {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+fn from_ffi_resize_handle(handle: FolioImageResizeHandle) -> ImageResizeHandle {
+    match handle {
+        FolioImageResizeHandle::Top => ImageResizeHandle::Top,
+        FolioImageResizeHandle::Bottom => ImageResizeHandle::Bottom,
+        FolioImageResizeHandle::Left => ImageResizeHandle::Left,
+        FolioImageResizeHandle::Right => ImageResizeHandle::Right,
+        FolioImageResizeHandle::TopLeft => ImageResizeHandle::TopLeft,
+        FolioImageResizeHandle::TopRight => ImageResizeHandle::TopRight,
+        FolioImageResizeHandle::BottomLeft => ImageResizeHandle::BottomLeft,
+        FolioImageResizeHandle::BottomRight => ImageResizeHandle::BottomRight,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FolioImageDimensions {
+    pub width: u32,
+    pub height: Option<u32>,
+}
+
 fn from_ffi_image_wrap(wrap: FolioImageWrap) -> ImageWrap {
     match wrap {
         FolioImageWrap::Break => ImageWrap::Break,
@@ -528,6 +618,7 @@ pub struct FolioRichBlock {
     pub src: Option<String>,
     pub alt: Option<String>,
     pub width: Option<u32>,
+    pub height: Option<u32>,
     pub align: Option<FolioImageAlign>,
     pub x_percent: u8,
     pub wrap: Option<FolioImageWrap>,
@@ -996,6 +1087,9 @@ fn map_config(cfg: &StoredConfig, sync_folder_path: &Path) -> FolioConfig {
         github_username: cfg.sync.github_username.clone(),
         auth_mode: cfg.sync.auth_mode.map(Into::into),
         favorite_categories: to_ffi_categories(&cfg.favorite_categories),
+        check_updates_on_startup: cfg.check_updates_on_startup,
+        startup_prompt_answered: cfg.startup_prompt_answered,
+        launch_on_startup: cfg.launch_on_startup,
     }
 }
 
@@ -1124,6 +1218,7 @@ fn ffi_rich_document(text: &str) -> Vec<FolioRichBlock> {
                 src: None,
                 alt: None,
                 width: None,
+                height: None,
                 align: None,
                 x_percent: 50,
                 wrap: None,
@@ -1133,6 +1228,7 @@ fn ffi_rich_document(text: &str) -> Vec<FolioRichBlock> {
                 src,
                 alt,
                 width,
+                height,
                 align,
                 x_percent,
                 wrap,
@@ -1144,6 +1240,7 @@ fn ffi_rich_document(text: &str) -> Vec<FolioRichBlock> {
                 src: Some(src),
                 alt: Some(alt),
                 width,
+                height,
                 align: Some(align.into()),
                 x_percent,
                 wrap: Some(wrap.into()),
@@ -1350,6 +1447,59 @@ impl FolioEngine {
             .clone()
             .unwrap_or_else(|| self.default_sync_folder());
         Ok(map_config(&cfg, &sync_folder_path))
+    }
+
+    pub fn set_update_preferences(
+        &self,
+        check_updates_on_startup: Option<bool>,
+        startup_prompt_answered: Option<bool>,
+        launch_on_startup: Option<bool>,
+    ) -> Result<FolioConfig, FolioFfiError> {
+        let _guard = self.config_lock.lock().unwrap();
+        let mut cfg = self.load_stored_config()?;
+        if let Some(value) = check_updates_on_startup {
+            cfg.check_updates_on_startup = value;
+        }
+        if let Some(value) = startup_prompt_answered {
+            cfg.startup_prompt_answered = value;
+        }
+        if let Some(value) = launch_on_startup {
+            cfg.launch_on_startup = value;
+        }
+        self.save_stored_config(&cfg)?;
+        let sync_folder_path = cfg
+            .sync
+            .sync_folder
+            .clone()
+            .unwrap_or_else(|| self.default_sync_folder());
+        Ok(map_config(&cfg, &sync_folder_path))
+    }
+
+    pub fn check_for_update(
+        &self,
+        current_version: String,
+    ) -> Result<Option<FolioUpdateInfo>, FolioFfiError> {
+        let platform = if cfg!(target_os = "android") {
+            UpdatePlatform::Android
+        } else {
+            UpdatePlatform::Windows
+        };
+        let info = core_check_for_update(&current_version, platform)?;
+        Ok(info.map(Into::into))
+    }
+
+    pub fn download_update(
+        &self,
+        info: FolioUpdateInfo,
+        dest_dir: String,
+    ) -> Result<FolioDownloadedUpdate, FolioFfiError> {
+        let core_info: UpdateInfo = info.into();
+        let downloaded = core_download_update(&core_info, Path::new(&dest_dir))?;
+        Ok(FolioDownloadedUpdate {
+            path: path_to_string(&downloaded.path),
+            version: downloaded.version,
+            asset_name: downloaded.asset_name,
+        })
     }
 
     pub fn today_iso(&self) -> String {
@@ -1807,16 +1957,18 @@ impl FolioEngine {
         start_utf16: u32,
         end_utf16: u32,
         width: Option<u32>,
+        height: Option<u32>,
         align: FolioImageAlign,
         x_percent: u8,
         wrap: FolioImageWrap,
     ) -> FolioTextEdit {
         let start_b = utf16_to_byte_offset(&text, start_utf16);
         let end_b = utf16_to_byte_offset(&text, end_utf16).max(start_b);
-        let (updated, new_range) = update_image_attrs(
+        let (updated, new_range) = update_image_attrs_with_height(
             &text,
             start_b..end_b,
             width,
+            height,
             from_ffi_image_align(align),
             x_percent,
             from_ffi_image_wrap(wrap),
@@ -1830,6 +1982,29 @@ impl FolioEngine {
             end_utf16: end,
             cursor_utf16: end,
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn compute_memory_resize(
+        &self,
+        handle: FolioImageResizeHandle,
+        start_width: f32,
+        start_height: f32,
+        start_has_custom_height: bool,
+        dx: f32,
+        dy: f32,
+        max_width: f32,
+    ) -> FolioImageDimensions {
+        let (width, height) = core_compute_memory_resize(
+            from_ffi_resize_handle(handle),
+            start_width,
+            start_height,
+            start_has_custom_height,
+            dx,
+            dy,
+            max_width,
+        );
+        FolioImageDimensions { width, height }
     }
 
     pub fn save_memory_image_bytes(
@@ -1876,6 +2051,17 @@ impl FolioEngine {
         let note = note_path.as_deref().map(Path::new);
         resolve_markdown_asset_path(&src, note, Some(&sync_folder), &self.app_data_dir)
             .map(|p| path_to_string(&p))
+    }
+
+    pub fn cleanup_discarded_note_assets(
+        &self,
+        raw_text: String,
+        note_path: Option<String>,
+    ) -> Result<u32, FolioFfiError> {
+        let base = self.current_sync_folder()?;
+        let path_opt = note_path.map(PathBuf::from);
+        let removed = delete_unreferenced_assets_for_markdowns(&base, &[(raw_text, path_opt)]);
+        Ok(removed as u32)
     }
 
     pub fn text_stats(&self, text: String, cursor_utf16: u32) -> FolioTextStats {
@@ -2246,6 +2432,11 @@ impl FolioEngine {
             .into_iter()
             .map(map_history_rev)
             .collect())
+    }
+
+    pub fn purge_expired_history(&self) -> Result<u32, FolioFfiError> {
+        let base = self.current_sync_folder()?;
+        Ok(purge_all_expired_history(&base, epoch_secs_now(), HISTORY_RETENTION_DAYS)? as u32)
     }
 
     pub fn diff_note_revision(
@@ -2892,6 +3083,7 @@ mod tests {
         assert_eq!(image_block.src.as_deref(), Some("assets/p.png"));
         assert_eq!(image_block.alt.as_deref(), Some("p"));
         assert_eq!(image_block.width, Some(320));
+        assert_eq!(image_block.height, None);
         assert_eq!(image_block.align, Some(FolioImageAlign::Left));
         assert_eq!(image_block.x_percent, 25);
         assert_eq!(image_block.wrap, Some(FolioImageWrap::Square));
@@ -3070,6 +3262,7 @@ mod tests {
             inserted.start_utf16,
             inserted.end_utf16,
             Some(480),
+            Some(260),
             FolioImageAlign::Full,
             75,
             FolioImageWrap::Break,
@@ -3078,8 +3271,21 @@ mod tests {
         let docs = engine.rich_document(updated.text.clone());
         let img_block = docs.into_iter().find(|b| b.kind == FolioBlockKind::Image).unwrap();
         assert_eq!(img_block.width, Some(480));
+        assert_eq!(img_block.height, Some(260));
         assert_eq!(img_block.x_percent, 75);
         assert_eq!(img_block.wrap, Some(FolioImageWrap::Break));
+
+        let resized = engine.compute_memory_resize(
+            FolioImageResizeHandle::BottomRight,
+            480.0,
+            260.0,
+            true,
+            120.0,
+            65.0,
+            720.0,
+        );
+        assert_eq!(resized.width, 600);
+        assert_eq!(resized.height, Some(325));
 
         let removed = engine.remove_image_anchor(
             updated.text.clone(),
@@ -3283,6 +3489,34 @@ mod tests {
     }
 
     #[test]
+    fn ffi_update_preferences_default_on_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Box::new(MemoryFfiTokens::default());
+        let engine = FolioEngine::new(dir.path().display().to_string(), tokens);
+
+        let initial = engine.config().unwrap();
+        assert!(initial.check_updates_on_startup);
+        assert!(!initial.startup_prompt_answered);
+        assert!(!initial.launch_on_startup);
+
+        let updated = engine
+            .set_update_preferences(Some(false), Some(true), Some(true))
+            .unwrap();
+        assert!(!updated.check_updates_on_startup);
+        assert!(updated.startup_prompt_answered);
+        assert!(updated.launch_on_startup);
+
+        let reloaded = engine.config().unwrap();
+        assert!(!reloaded.check_updates_on_startup);
+        assert!(reloaded.startup_prompt_answered);
+        assert!(reloaded.launch_on_startup);
+
+        let toggled = engine.set_update_preferences(Some(true), None, None).unwrap();
+        assert!(toggled.check_updates_on_startup);
+        assert!(toggled.launch_on_startup);
+    }
+
+    #[test]
     fn ffi_journal_sidebar_and_highlight_roundtrip() {
         let dir = tempfile::tempdir().unwrap();
         let tokens = Box::new(MemoryFfiTokens::default());
@@ -3439,6 +3673,28 @@ mod tests {
             .restore_note_revision(alpha_path.clone(), rev1.rev_id)
             .unwrap();
         assert_eq!(restored_text, v1);
+
+        // Saving a draft image then discarding its markdown removes the unreferenced asset.
+        let tiny_png = {
+            let mut buf = Vec::new();
+            let img = image::RgbaImage::new(8, 8);
+            img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+                .unwrap();
+            buf
+        };
+        let draft_asset = engine
+            .save_memory_image_bytes(tiny_png, "draft".to_owned(), None)
+            .unwrap();
+        assert!(std::path::Path::new(&draft_asset.disk_path).is_file());
+        let removed_count = engine
+            .cleanup_discarded_note_assets(
+                format!("# Draft\n\n![d]({})\n", draft_asset.markdown_src),
+                None,
+            )
+            .unwrap();
+        assert_eq!(removed_count, 1);
+        assert!(!std::path::Path::new(&draft_asset.disk_path).exists());
+        assert_eq!(engine.purge_expired_history().unwrap(), 0);
     }
 
     #[test]

@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::metadata::split_note_metadata;
+use crate::storage::assets::delete_unreferenced_assets_for_markdowns;
 use crate::storage::error::StorageError;
 
 pub const DEFAULT_TRASH_RETENTION_DAYS: u64 = 30;
@@ -241,12 +242,49 @@ fn safe_trash_entry_dir(sync_folder: &Path, trash_id: &str) -> Result<PathBuf, S
     }
 }
 
+fn collect_trashed_markdowns(entry_dir: &Path, out: &mut Vec<(String, Option<PathBuf>)>) {
+    let note_payload = entry_dir.join(NOTE_PAYLOAD_FILE);
+    if note_payload.is_file() {
+        if let Ok(raw) = fs::read_to_string(&note_payload) {
+            out.push((raw, None));
+        }
+        return;
+    }
+    let folder_payload = entry_dir.join(FOLDER_PAYLOAD_DIR);
+    if folder_payload.is_dir() {
+        fn walk(dir: &Path, acc: &mut Vec<(String, Option<PathBuf>)>) {
+            let Ok(entries) = fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    walk(&p, acc);
+                } else if p.is_file()
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+                    && let Ok(raw) = fs::read_to_string(&p)
+                {
+                    acc.push((raw, None));
+                }
+            }
+        }
+        walk(&folder_payload, out);
+    }
+}
+
 pub fn delete_forever(sync_folder: &Path, trash_id: &str) -> Result<(), StorageError> {
     let entry_dir = safe_trash_entry_dir(sync_folder, trash_id)?;
     if !entry_dir.exists() {
         return Err(StorageError::NotFound(entry_dir));
     }
+    let mut candidate_markdowns = Vec::new();
+    collect_trashed_markdowns(&entry_dir, &mut candidate_markdowns);
     fs::remove_dir_all(&entry_dir)?;
+    if !candidate_markdowns.is_empty() {
+        let _ = delete_unreferenced_assets_for_markdowns(sync_folder, &candidate_markdowns);
+    }
     Ok(())
 }
 

@@ -12,3 +12,4 @@ pub mod sidebar;
 pub mod storage;
 pub mod sync;
 pub mod trash;
+pub mod updates;

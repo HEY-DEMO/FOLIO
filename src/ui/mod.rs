@@ -1,12 +1,16 @@
+pub mod command_palette;
 pub mod editor_view;
 pub mod format_toolbar;
+pub mod icons;
 pub mod insights_gallery;
 pub mod journal_view;
 pub mod note_list_pane;
 pub mod primitives;
 pub mod properties_drawer;
 pub mod security_modals;
+pub mod settings_modal;
 pub mod sidebar;
+pub mod startup_prompt;
 pub mod status_bar;
 pub mod sync_modal;
 pub mod tab_bar;

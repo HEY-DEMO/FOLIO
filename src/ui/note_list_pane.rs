@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba,
+    AnimationExt as _, AnyElement, App, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    SpringAnimation, StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::app::index::{
@@ -16,7 +16,10 @@ use crate::app::theme::Theme;
 use crate::app::trash::{TrashItem, TrashKind};
 use crate::storage::platform::canonical_path_key;
 
-pub const NOTE_LIST_WIDTH: f32 = 278.0;
+use super::icons::{FolioIcon, lucide_icon};
+use super::primitives::FolioSprings;
+
+pub const NOTE_LIST_WIDTH: f32 = 284.0;
 
 #[derive(Clone, Debug)]
 pub struct NoteListUiState {
@@ -67,7 +70,6 @@ pub struct NoteListActions {
     pub on_restore_trash: NoteListStringCb,
     pub on_delete_trash_forever: NoteListStringCb,
     pub on_empty_trash: NoteListActionCb,
-    pub on_open_insights: NoteListActionCb,
     pub on_key_down: NoteListKeyCb,
 }
 
@@ -116,19 +118,15 @@ fn mood_emoji_for(score: Option<u8>) -> Option<&'static str> {
 }
 
 fn heatmap_cell_bg(day: &HeatmapDay, theme: &Theme) -> gpui::Hsla {
-    match day.mood {
-        Some(1) => rgba(0xef444455).into(),
-        Some(2) => rgba(0xf9731655).into(),
-        Some(3) => rgba(0xeab30855).into(),
-        Some(4) => rgba(0x22c55e66).into(),
-        Some(5) => rgba(0x3b82f688).into(),
-        _ => match day.activity_level {
-            0 => theme.bg_chrome,
-            1 => rgba(0x60a5fa30).into(),
-            2 => rgba(0x60a5fa55).into(),
-            3 => rgba(0x60a5fa80).into(),
-            _ => rgb(0x3b82f6).into(),
-        },
+    if let Some(m) = day.mood {
+        return theme.mood_tint(m);
+    }
+    match day.activity_level {
+        0 => theme.bg_chrome,
+        1 => rgba(0x5b9df928).into(),
+        2 => rgba(0x5b9df948).into(),
+        3 => rgba(0x5b9df970).into(),
+        _ => theme.accent_primary,
     }
 }
 
@@ -142,18 +140,46 @@ pub fn render_note_list_pane(
     theme: &Theme,
     actions: NoteListActions,
 ) -> AnyElement {
-    if !state.is_open {
-        return div().w(px(0.0)).overflow_hidden().into_any_element();
-    }
+    let target_w = if state.is_open { NOTE_LIST_WIDTH } else { 0.0 };
+    let inner = if state.trash_mode {
+        render_trash_pane(trash_items, theme, actions)
+    } else {
+        render_list_body(
+            state,
+            index,
+            active_path,
+            selected_journal_iso,
+            theme,
+            actions,
+        )
+    };
+    div()
+        .id("notelist-spring-shell")
+        .w(px(target_w))
+        .h_full()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .child(inner)
+        .with_spring(
+            "notelist-spring",
+            SpringAnimation::new(FolioSprings::PANE).to(target_w),
+            |el, w| el.w(px(w.max(0.0))),
+        )
+        .into_any_element()
+}
 
+fn render_list_body(
+    state: &NoteListUiState,
+    index: &WorkspaceIndex,
+    active_path: Option<&PathBuf>,
+    selected_journal_iso: &str,
+    theme: &Theme,
+    actions: NoteListActions,
+) -> AnyElement {
     let hover = theme.bg_tab_hover;
-    if state.trash_mode {
-        return render_trash_pane(trash_items, theme, actions);
-    }
 
     let cards = index.query(&state.filter);
     let active_canon = active_path.map(|p| canonical_path_key(p));
-    let is_journals = state.filter.scope == NoteListScope::Journals;
     let mut header_chips = div().flex().items_center().flex_wrap().gap(px(4.0));
     for (id, label, target_scope) in [
         ("nlp-scope-all", "All", NoteListScope::AllNotes),
@@ -236,38 +262,24 @@ pub fn render_note_list_pane(
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
-                                .when(is_journals, |el| {
-                                    el.child(
-                                        div()
-                                            .id("nlp-insights-btn")
-                                            .px(px(7.0))
-                                            .py(px(3.0))
-                                            .rounded(px(5.0))
-                                            .bg(theme.bg_chrome)
-                                            .border_1()
-                                            .border_color(theme.border_hairline)
-                                            .text_size(px(11.0))
-                                            .text_color(theme.accent_primary)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(hover))
-                                            .on_click(move |_, w, cx| (actions.on_open_insights)(w, cx))
-                                            .child("Insights"),
-                                    )
-                                })
                                 .child(
                                     div()
                                         .id("nlp-sort-btn")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
                                         .px(px(7.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.bg_chrome)
+                                        .py(px(3.5))
+                                        .rounded(px(6.0))
+                                        .bg(theme.bg_card)
                                         .border_1()
-                                        .border_color(theme.border_hairline)
+                                        .border_color(theme.border_subtle)
                                         .text_size(px(11.0))
                                         .text_color(theme.text_secondary)
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(hover))
                                         .on_click(move |_, w, cx| (actions.on_cycle_sort)(w, cx))
+                                        .child(lucide_icon(FolioIcon::ArrowUpDown, 11.5, theme.text_secondary))
                                         .child(sort_label(state.filter.sort)),
                                 )
                                 .child(
@@ -276,17 +288,15 @@ pub fn render_note_list_pane(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .bg(theme.bg_chrome)
+                                        .size(px(26.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.bg_card)
                                         .border_1()
-                                        .border_color(theme.border_hairline)
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text_primary)
+                                        .border_color(theme.border_subtle)
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(hover))
                                         .on_click(move |_, w, cx| (actions.on_new_note)(w, cx))
-                                        .child("+"),
+                                        .child(lucide_icon(FolioIcon::Plus, 13.0, theme.text_primary)),
                                 )
                                 .child(
                                     div()
@@ -294,14 +304,12 @@ pub fn render_note_list_pane(
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .text_size(px(12.0))
-                                        .text_color(theme.text_secondary)
+                                        .size(px(26.0))
+                                        .rounded(px(6.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(hover))
                                         .on_click(move |_, w, cx| (actions.on_close)(w, cx))
-                                        .child("×"),
+                                        .child(lucide_icon(FolioIcon::X, 13.0, theme.text_secondary)),
                                 ),
                         ),
                 )
@@ -312,47 +320,60 @@ pub fn render_note_list_pane(
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(6.0))
+                        .h(px(30.0))
                         .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .bg(theme.bg_canvas)
+                        .rounded(px(8.0))
+                        .bg(theme.bg_card)
                         .border_1()
                         .border_color(if state.search_active {
                             theme.accent_primary
                         } else {
-                            theme.border_hairline
+                            theme.border_subtle
                         })
                         .cursor_text()
                         .on_click(move |_, w, cx| (actions.on_focus_search)(w, cx))
                         .child(
                             div()
-                                .text_size(px(12.0))
-                                .text_color(if state.filter.search_query.is_empty() {
-                                    theme.text_muted
-                                } else {
-                                    theme.text_primary
-                                })
-                                .truncate()
-                                .child(search_label),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .flex_1()
+                                .min_w_0()
+                                .child(lucide_icon(FolioIcon::Search, 12.5, theme.text_muted))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(if state.filter.search_query.is_empty() {
+                                            theme.text_muted
+                                        } else {
+                                            theme.text_primary
+                                        })
+                                        .truncate()
+                                        .child(search_label),
+                                ),
                         )
                         .when(!state.filter.search_query.is_empty(), |el| {
                             el.child(
                                 div()
                                     .id("nlp-search-clear")
-                                    .px(px(4.0))
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_secondary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(18.0))
+                                    .rounded(px(4.0))
                                     .cursor_pointer()
                                     .on_click(move |_, w, cx| {
                                         cx.stop_propagation();
                                         (actions.on_clear_search)(w, cx);
                                     })
-                                    .child("×"),
+                                    .child(lucide_icon(FolioIcon::X, 11.5, theme.text_secondary)),
                             )
                         }),
                 ),
         );
 
+    let is_journals = state.filter.scope == NoteListScope::Journals;
     if is_journals {
         let hm = index.monthly_heatmap(state.heatmap_year, state.heatmap_month);
         let mut grid = div().flex().flex_col().gap(px(4.0));
@@ -439,35 +460,35 @@ pub fn render_note_list_pane(
                         .child(
                             div()
                                 .id("hm-prev-month")
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .text_size(px(12.0))
-                                .text_color(theme.text_secondary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.0))
+                                .rounded(px(5.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
                                 .on_click(move |_, w, cx| (actions.on_prev_month)(w, cx))
-                                .child("‹"),
+                                .child(lucide_icon(FolioIcon::ChevronLeft, 13.0, theme.text_secondary)),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(theme.text_primary)
                                 .child(month_label(hm.year, hm.month)),
                         )
                         .child(
                             div()
                                 .id("hm-next-month")
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .text_size(px(12.0))
-                                .text_color(theme.text_secondary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.0))
+                                .rounded(px(5.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
                                 .on_click(move |_, w, cx| (actions.on_next_month)(w, cx))
-                                .child("›"),
+                                .child(lucide_icon(FolioIcon::ChevronRight, 13.0, theme.text_secondary)),
                         ),
                 )
                 .child(grid),
@@ -698,13 +719,11 @@ fn render_trash_pane(
                                         .items_center()
                                         .justify_center()
                                         .size(px(24.0))
-                                        .rounded(px(5.0))
-                                        .text_size(px(12.5))
-                                        .text_color(theme.text_secondary)
+                                        .rounded(px(6.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(hover))
                                         .on_click(move |_, w, cx| (actions.on_close)(w, cx))
-                                        .child("×"),
+                                        .child(lucide_icon(FolioIcon::X, 13.0, theme.text_secondary)),
                                 ),
                         ),
                 )
@@ -736,17 +755,17 @@ fn render_note_card(
         .id(("nlp-card", idx))
         .flex()
         .overflow_hidden()
-        .rounded(px(8.0))
+        .rounded(px(10.0))
         .bg(if selected {
             theme.bg_card_selected
         } else {
-            theme.bg_canvas
+            theme.bg_card
         })
         .border_1()
         .border_color(if selected {
             theme.accent_primary
         } else {
-            theme.border_hairline
+            theme.border_subtle
         })
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
@@ -761,8 +780,8 @@ fn render_note_card(
         .min_w_0()
         .flex()
         .flex_col()
-        .gap(px(4.0))
-        .p(px(9.0))
+        .gap(px(5.0))
+        .p(px(10.0))
         .child(
             div()
                 .flex()
@@ -773,8 +792,8 @@ fn render_note_card(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(13.0))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_size(px(13.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
                         .truncate()
                         .child(card.title),
@@ -783,41 +802,21 @@ fn render_note_card(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(5.0))
                         .when(card.locked, |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(theme.accent_primary)
-                                    .child("🔒"),
-                            )
+                            el.child(lucide_icon(FolioIcon::Lock, 12.0, theme.accent_primary))
                         })
                         .when(card.pinned, |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(theme.accent_primary)
-                                    .child("PIN"),
-                            )
+                            el.child(lucide_icon(FolioIcon::Pin, 12.0, theme.accent_primary))
                         })
                         .when_some(mood_str, |el, em| {
-                            el.child(div().text_size(px(12.0)).child(em))
+                            el.child(div().text_size(px(12.5)).child(em))
                         })
                         .when(card.is_favorited, |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.accent_primary)
-                                    .child("★"),
-                            )
+                            el.child(lucide_icon(FolioIcon::Star, 12.0, theme.accent_primary))
                         })
                         .when(card.has_memory_images, |el| {
-                            el.child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text_secondary)
-                                    .child("IMG"),
-                            )
+                            el.child(lucide_icon(FolioIcon::Images, 12.0, theme.text_secondary))
                         }),
                 ),
         )
@@ -884,4 +883,24 @@ fn render_note_card(
     );
 
     card_div.child(inner).into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_list_uses_studio_width_and_semantic_mood_heatmap() {
+        assert_eq!(NOTE_LIST_WIDTH, 284.0);
+        let dark = Theme::dark();
+        let mood_day = HeatmapDay {
+            date: "2027-01-02".to_owned(),
+            day_of_month: 2,
+            has_journal: true,
+            note_count: 1,
+            mood: Some(4),
+            activity_level: 2,
+        };
+        assert_eq!(heatmap_cell_bg(&mood_day, &dark), dark.mood_tint(4));
+    }
 }

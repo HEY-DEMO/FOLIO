@@ -12,8 +12,12 @@ android {
         applicationId = "app.folio.notes"
         minSdk = 26
         targetSdk = 35
+        val cargoVersion = file("../../Cargo.toml")
+            .takeIf { it.isFile }
+            ?.readText()
+            ?.let { Regex("""\[package\][\s\S]*?\nversion\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
         versionCode = project.findProperty("folioVersionCode")?.toString()?.toIntOrNull() ?: 1
-        versionName = project.findProperty("folioVersionName")?.toString() ?: "1.0.0"
+        versionName = project.findProperty("folioVersionName")?.toString() ?: cargoVersion ?: "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
