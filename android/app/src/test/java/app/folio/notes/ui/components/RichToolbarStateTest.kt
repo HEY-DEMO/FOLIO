@@ -74,12 +74,14 @@ class RichToolbarStateTest {
     fun memoryGalleryHelpersResolveParentLabelAndMimeType() {
         val journalItem = uniffi.folio_ffi.FolioMemoryGalleryItem(
             imagePath = "/tmp/photo.jpg",
+            markdownSrc = "assets/photo.jpg",
             alt = "Memory",
             parentPath = "/tmp/journals/2027-01-01.md",
+            parentRelPath = "journals/2027-01-01.md",
             parentTitle = "Jan 1",
-            journalDate = "2027-01-01",
             isJournal = true,
-            modifiedEpochSecs = 100uL,
+            journalDate = "2027-01-01",
+            modifiedMs = 100uL,
         )
         assertEquals("Open Journal", galleryParentActionLabel(journalItem))
         assertEquals("image/jpeg", galleryShareMimeType(journalItem.imagePath))

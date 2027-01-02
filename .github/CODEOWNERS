@@ -1,0 +1,6 @@
+# Default repository ownership: require Owner review on all PRs into main
+* @HEY-DEMO
+
+# Lock GitHub Actions workflows and repository automation strictly to Owner
+/.github/ @HEY-DEMO
+/.github/workflows/ @HEY-DEMO

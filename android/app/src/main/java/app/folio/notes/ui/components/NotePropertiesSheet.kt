@@ -329,7 +329,7 @@ fun NotePropertiesSheet(
                     }
                 }
                 Surface(
-                    shape = FolioShapes.pill,
+                    shape = FolioShapes.CardShape,
                     color = palette.bgCanvas,
                     border = BorderStroke(
                         1.dp,

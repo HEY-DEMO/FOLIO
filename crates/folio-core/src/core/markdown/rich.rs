@@ -880,6 +880,8 @@ fn clamp_char_boundary(s: &str, idx: usize) -> usize {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ActiveTypingStyle {
     pub style: InlineStyle,
+    /// Preserves a user-chosen toolbar override across unstyled clicks, focus changes, and newlines.
+    pub explicit_override: bool,
 }
 
 impl ActiveTypingStyle {
@@ -894,11 +896,17 @@ impl ActiveTypingStyle {
                 sp.s == 0 && sp.e > 0
             }
         }) {
-            return Self { style: sp.style() };
+            return Self {
+                style: sp.style(),
+                explicit_override: false,
+            };
         }
         for sp in find_inline_spans(body) {
             if offset >= sp.inner.start && offset <= sp.inner.end {
-                return Self { style: sp.style };
+                return Self {
+                    style: sp.style,
+                    explicit_override: false,
+                };
             }
         }
         Self::default()
@@ -913,11 +921,17 @@ impl ActiveTypingStyle {
         let s = clamp_char_boundary(body, range.start.min(body.len()));
         let e = clamp_char_boundary(body, range.end.min(body.len())).max(s);
         if let Some(sp) = meta.styles.iter().rfind(|sp| sp.s < e && sp.e > s) {
-            return Self { style: sp.style() };
+            return Self {
+                style: sp.style(),
+                explicit_override: false,
+            };
         }
         for sp in find_inline_spans(body) {
             if sp.inner.start < e && sp.inner.end > s {
-                return Self { style: sp.style };
+                return Self {
+                    style: sp.style,
+                    explicit_override: false,
+                };
             }
         }
         Self::default()
@@ -925,10 +939,24 @@ impl ActiveTypingStyle {
 
     pub fn apply_patch(&mut self, patch: &InlineStylePatch) {
         self.style = merge_style(&self.style, patch);
+        self.explicit_override = true;
     }
 
     pub fn clear(&mut self) {
         self.style = InlineStyle::default();
+        self.explicit_override = true;
+    }
+
+    /// Updates cursor style after clicking or moving while preserving pending toolbar selections
+    /// on unstyled text and empty lines.
+    pub fn sync_on_cursor_move(&mut self, raw: &str, offset: usize) {
+        let at = Self::at_offset(raw, offset);
+        if !at.style.is_empty() {
+            self.style = at.style;
+            self.explicit_override = false;
+        } else if !self.explicit_override {
+            self.style = InlineStyle::default();
+        }
     }
 
     /// True when inserting text at `offset` should go through `apply_text_edit_preserving_meta` /
@@ -2354,5 +2382,67 @@ mod tests {
         };
         assert_eq!(*width, Some(280));
         assert_eq!(*height, Some(360));
+    }
+
+    #[test]
+    fn active_typing_style_stays_sticky_on_unstyled_clicks_and_newlines() {
+        let raw = "Plain opening\n";
+        let mut typing = ActiveTypingStyle::default();
+        typing.apply_patch(&InlineStylePatch {
+            font_family: Some(Some("Georgia".to_owned())),
+            font_size: Some(Some(22.0)),
+            bold: Some(true),
+            ..Default::default()
+        });
+        assert!(typing.explicit_override);
+
+        // Clicking an unstyled offset or after Enter keeps the pending toolbar selection.
+        typing.sync_on_cursor_move(raw, 0);
+        assert_eq!(typing.style.font_family.as_deref(), Some("Georgia"));
+        assert_eq!(typing.style.font_size, Some(22.0));
+        assert!(typing.style.bold);
+
+        // Pressing Enter preserves metadata positions cleanly and stays sticky on the new line.
+        let (with_nl, nl_cur) =
+            apply_text_edit_preserving_meta(raw, raw.len()..raw.len(), "\n", None);
+        typing.sync_on_cursor_move(&with_nl, nl_cur);
+        assert_eq!(typing.style.font_family.as_deref(), Some("Georgia"));
+        assert_eq!(typing.style.font_size, Some(22.0));
+
+        // Typing after Enter creates a span with Georgia 22px Bold.
+        let (typed, typed_range) =
+            insert_styled_text(&with_nl, nl_cur..nl_cur, "Next", &typing.style);
+        let blocks = parse_rich_blocks(&typed);
+        let DocBlock::Text { lines, .. } = &blocks[0] else {
+            panic!("expected text");
+        };
+        let next_run = lines
+            .iter()
+            .flat_map(|l| &l.runs)
+            .find(|r| r.visible_text == "Next")
+            .unwrap();
+        assert_eq!(next_run.style.font_family.as_deref(), Some("Georgia"));
+        assert_eq!(next_run.style.font_size, Some(22.0));
+        assert!(next_run.style.bold);
+
+        // Clicking into another differently-styled span adopts its style.
+        let two_spans = apply_inline_style(
+            &typed,
+            0..5,
+            &InlineStylePatch {
+                font_family: Some(Some("Consolas".to_owned())),
+                font_size: Some(Some(14.0)),
+                ..Default::default()
+            },
+        );
+        typing.sync_on_cursor_move(&two_spans, 2);
+        assert_eq!(typing.style.font_family.as_deref(), Some("Consolas"));
+        assert_eq!(typing.style.font_size, Some(14.0));
+        assert!(!typing.style.bold);
+
+        // Clicking Clear drops explicit styling.
+        typing.clear();
+        assert!(typing.style.is_empty());
+        let _ = typed_range;
     }
 }

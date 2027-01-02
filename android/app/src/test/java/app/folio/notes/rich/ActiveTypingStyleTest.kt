@@ -93,4 +93,39 @@ class ActiveTypingStyleTest {
         active.syncFrom(RichStyle())
         assertFalse(active.isArmed)
     }
+
+    @Test
+    fun pendingToolbarOverrideSurvivesUnstyledCursorTapsAndNewlines() {
+        val active = ActiveTypingStyle()
+        active.applyPatch(StylePatch(fontFamily = "Georgia", fontSize = 20f))
+        assertTrue(active.hasExplicitOverride)
+
+        // Tapping unstyled text or blank lines keeps the user's chosen toolbar style.
+        active.disarm()
+        active.syncOnCursorMove(RichStyle())
+        assertEquals("Georgia", active.style.fontFamily)
+        assertEquals(20f, active.style.fontSize)
+        assertTrue(active.hasExplicitOverride)
+
+        // Typing into a span adopts that span cleanly, then pressing Enter promotes override again.
+        active.syncOnCursorMove(RichStyle(fontFamily = "Georgia", fontSize = 20f))
+        assertFalse(active.hasExplicitOverride)
+        active.promoteOverrideIfStyled()
+        active.syncOnCursorMove(RichStyle())
+        assertEquals("Georgia", active.style.fontFamily)
+        assertEquals(20f, active.style.fontSize)
+
+        // Clicking an existing differently styled word adopts that word's styles.
+        active.syncOnCursorMove(RichStyle(bold = true, color = "#60a5fa"))
+        assertTrue(active.style.bold)
+        assertNull(active.style.fontFamily)
+        assertFalse(active.hasExplicitOverride)
+
+        // Restoring a tab snapshot preserves its override state.
+        val saved = ActiveTypingStyle(RichStyle(italic = true), hasExplicitOverride = true).copy()
+        active.restoreFrom(saved)
+        active.syncOnCursorMove(RichStyle())
+        assertTrue(active.style.italic)
+        assertTrue(active.hasExplicitOverride)
+    }
 }

@@ -325,18 +325,18 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
     var pendingGallerySaveItem by remember { mutableStateOf<FolioMemoryGalleryItem?>(null) }
     val saveGalleryImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/*"),
-    ) { uri ->
+    ) { uri: Uri? ->
         val srcPath = pendingGallerySaveItem?.imagePath
         pendingGallerySaveItem = null
         if (uri != null && srcPath != null) {
             val saved = runCatching {
                 val src = java.io.File(srcPath)
-                context.contentResolver.openOutputStream(uri)?.use { out ->
+                ctx.contentResolver.openOutputStream(uri)?.use { out ->
                     src.inputStream().use { input -> input.copyTo(out) }
                 }
             }.isSuccess
             android.widget.Toast.makeText(
-                context,
+                ctx,
                 if (saved) "Saved image to device." else "Could not save image.",
                 android.widget.Toast.LENGTH_SHORT,
             ).show()
@@ -590,7 +590,7 @@ fun FolioAppScreen(viewModel: FolioViewModel) {
                                         onCloseLightbox = { viewModel.closeLightbox() },
                                         onStepLightbox = { viewModel.stepLightbox(it) },
                                         onOpenParent = { viewModel.openGalleryParent(it) },
-                                        onShareImage = { item -> shareGalleryImage(context, item) },
+                                        onShareImage = { item -> shareGalleryImage(ctx, item) },
                                         onSaveImage = { item ->
                                             pendingGallerySaveItem = item
                                             saveGalleryImageLauncher.launch(java.io.File(item.imagePath).name)

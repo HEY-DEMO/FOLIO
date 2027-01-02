@@ -57,7 +57,7 @@ The single formatting control bar paired with an editor `Pane` for choosing inli
 _Avoid_: Ribbon, RichBar, StyleMenu
 
 **ActiveTypingStyle**:
-The active typography, color, and highlight configuration applied on the go to newly typed words when the cursor has no selection in Live View.
+The per-`Note`/`Tab` active typography, color, and highlight configuration applied on the go to newly typed words when the cursor has no selection in Live View; it persists across editor focus clicks, blank-line placement, `Enter` newlines, and `Tab` switches until explicitly cleared or moved into an existing styled span.
 _Avoid_: PendingStyle, BrushState, TypingFormat
 
 **NoteListPane**:

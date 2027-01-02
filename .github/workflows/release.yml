@@ -15,7 +15,7 @@ on:
           - none
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: folio-release
@@ -25,6 +25,8 @@ jobs:
   verify:
     name: Verify Rust Workspace (windows-latest)
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: windows-latest
     steps:
       - name: Enforce main branch
@@ -53,6 +55,8 @@ jobs:
   verify-android:
     name: Verify Android Kotlin & Tests
     if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -83,17 +87,30 @@ jobs:
     name: Bump version & tag
     needs: [verify, verify-android]
     if: github.ref == 'refs/heads/main'
+    environment: release
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
+      - name: Enforce repository owner actor
+        env:
+          ACTOR: ${{ github.actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "${ACTOR}" != "${OWNER}" ]; then
+            echo "Release workflow dispatch requires repository owner approval/actor '${OWNER}' (got '${ACTOR}')."
+            exit 1
+          fi
+
       - name: Checkout main
         uses: actions/checkout@v4
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ github.token }}
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
 
       - name: Bump semver across workspace Cargo manifests and Cargo.lock
         id: version
@@ -182,6 +199,8 @@ jobs:
   build:
     name: Build (windows-x86_64)
     needs: bump
+    permissions:
+      contents: read
     runs-on: windows-latest
     steps:
       - name: Checkout tag
@@ -236,6 +255,8 @@ jobs:
   build-android:
     name: Build Android APK
     needs: bump
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tag
@@ -334,6 +355,9 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: [bump, build, build-android]
+    environment: release
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tag
