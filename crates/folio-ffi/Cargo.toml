@@ -1,6 +1,6 @@
 [package]
 name = "folio-ffi"
-version = "2.1.2"
+version = "2.1.3"
 edition = "2024"
 description = "UniFFI bindings exposing folio-core to Kotlin/Android."
 license = "MIT"
