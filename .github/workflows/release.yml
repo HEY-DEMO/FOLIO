@@ -320,14 +320,23 @@ jobs:
             --language kotlin \
             --out-dir android/app/src/main/java
 
-      - name: Decode release keystore if configured
+      - name: Decode and validate release keystore
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > /tmp/folio-release.jks
-            echo "ANDROID_KEYSTORE_PATH=/tmp/folio-release.jks" >> "$GITHUB_ENV"
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "Missing Android release signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > /tmp/folio-release.jks
+          if [ ! -s /tmp/folio-release.jks ]; then
+            echo "Decoded release keystore /tmp/folio-release.jks is empty."
+            exit 1
+          fi
+          echo "ANDROID_KEYSTORE_PATH=/tmp/folio-release.jks" >> "$GITHUB_ENV"
 
       - name: Build signed Android APK
         env:
@@ -339,7 +348,6 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease \
             -PfolioVersionName="${{ needs.bump.outputs.version }}" \
-            -PfolioVersionCode="${{ github.run_number }}" \
             --no-daemon
           cd ..
           mkdir -p dist

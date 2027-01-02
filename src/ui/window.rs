@@ -53,13 +53,13 @@ use crate::app::trash::{
 use crate::app::workspace::{TabId, WorkspaceState};
 use crate::core::note::{Note, NoteId};
 use crate::storage::assets::{
-    MemoryGalleryItem, delete_unreferenced_assets_for_markdowns, is_supported_image_path,
-    scan_memory_gallery,
+    MemoryGalleryItem, MigratedNoteAssets, delete_unreferenced_assets_for_markdowns,
+    is_supported_image_path, migrate_note_assets_to_sync_folder, scan_memory_gallery,
 };
 use crate::storage::config_store::{DEFAULT_SYNC_REPO_NAME, SyncConfig};
 use crate::storage::error::StorageError;
 use crate::storage::file_io::{ensure_markdown_extension, read_note, write_note};
-use crate::storage::git_sync::{has_pending_sync, is_syncable_path};
+use crate::storage::git_sync::{has_pending_sync, is_syncable_disk_path_in_sync_folder};
 use crate::storage::platform::{app_config_dir, canonical_path_key, default_line_ending};
 
 use super::command_palette::{
@@ -1838,17 +1838,49 @@ impl NotepadWindow {
             return;
         }
 
+        let sync_folder = cx.global::<Config>().sync.sync_folder.clone();
+        let fallback_folder = default_notes_folder();
         cx.spawn_in(window, async move |this, cx| {
             let path_for_io = path.clone();
-            let contents_for_history = contents.clone();
+            let original_contents = contents.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { write_note(&path_for_io, &contents, mtime, force_overwrite) })
+                .spawn(async move {
+                    let migrated = if let Some(sf) = &sync_folder {
+                        migrate_note_assets_to_sync_folder(
+                            &contents,
+                            &path_for_io,
+                            sf,
+                            &fallback_folder,
+                        )?
+                    } else {
+                        MigratedNoteAssets {
+                            markdown: contents,
+                            migrated_paths: Vec::new(),
+                        }
+                    };
+                    let new_mtime =
+                        write_note(&path_for_io, &migrated.markdown, mtime, force_overwrite)?;
+                    Ok::<_, StorageError>((new_mtime, migrated))
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(new_mtime) => {
-                    this.record_history_for_path(&path, &contents_for_history, cx);
+                Ok((new_mtime, migrated)) => {
+                    let saved_text = if migrated.markdown != original_contents {
+                        note_entity.update(cx, |note, _| {
+                            note.mutate_buffer(|buf| {
+                                let cur = buf.cursor_offset();
+                                let len = buf.len_bytes();
+                                buf.replace_range(Some(0..len), &migrated.markdown);
+                                buf.move_to(cur.min(migrated.markdown.len()));
+                            });
+                        });
+                        migrated.markdown
+                    } else {
+                        original_contents
+                    };
+                    this.record_history_for_path(&path, &saved_text, cx);
                     note_entity.update(cx, |note, cx| {
                         note.mark_saved(path.clone(), new_mtime);
                         cx.notify();
@@ -1904,6 +1936,8 @@ impl NotepadWindow {
             (dir, note.title.clone(), note.buffer().export_text())
         };
 
+        let sync_folder = cx.global::<Config>().sync.sync_folder.clone();
+        let fallback_folder = default_notes_folder();
         let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(raw_chosen_path))) = rx.await else {
@@ -1911,14 +1945,41 @@ impl NotepadWindow {
             };
             let chosen_path = ensure_markdown_extension(raw_chosen_path);
             let io_path = chosen_path.clone();
+            let original_contents = contents.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { write_note(&io_path, &contents, None, true) })
+                .spawn(async move {
+                    let migrated = if let Some(sf) = &sync_folder {
+                        migrate_note_assets_to_sync_folder(
+                            &contents,
+                            &io_path,
+                            sf,
+                            &fallback_folder,
+                        )?
+                    } else {
+                        MigratedNoteAssets {
+                            markdown: contents,
+                            migrated_paths: Vec::new(),
+                        }
+                    };
+                    let new_mtime = write_note(&io_path, &migrated.markdown, None, true)?;
+                    Ok::<_, StorageError>((new_mtime, migrated))
+                })
                 .await;
 
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(new_mtime) => {
+                Ok((new_mtime, migrated)) => {
                     let old_path = note_entity.read(cx).path.clone();
+                    if migrated.markdown != original_contents {
+                        note_entity.update(cx, |note, _| {
+                            note.mutate_buffer(|buf| {
+                                let cur = buf.cursor_offset();
+                                let len = buf.len_bytes();
+                                buf.replace_range(Some(0..len), &migrated.markdown);
+                                buf.move_to(cur.min(migrated.markdown.len()));
+                            });
+                        });
+                    }
                     note_entity.update(cx, |note, cx| {
                         note.mark_saved(chosen_path.clone(), new_mtime);
                         cx.notify();
@@ -2121,6 +2182,13 @@ impl NotepadWindow {
             }
         }
         self.refresh_sidebar_entries(cx);
+        if self.memory_gallery_modal.is_some() {
+            let base = journal_base_folder(&cx.global::<Config>().sync);
+            let refreshed = scan_memory_gallery(&base, &self.workspace_index);
+            if let Some(mem) = &mut self.memory_gallery_modal {
+                mem.items = refreshed;
+            }
+        }
         cx.notify();
     }
 
@@ -2136,7 +2204,7 @@ impl NotepadWindow {
             return;
         }
         self.refresh_sidebar_entries(cx);
-        if !is_syncable_path(saved_path) {
+        if !is_syncable_disk_path_in_sync_folder(sync_folder, saved_path) {
             self.toast_message = Some(
                 "Saved locally; only .md / .markdown notes and assets/ images sync to GitHub."
                     .to_owned(),

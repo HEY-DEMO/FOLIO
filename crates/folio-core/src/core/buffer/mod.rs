@@ -292,6 +292,40 @@ impl TextBuffer {
         true
     }
 
+    pub fn delete_word_left(&mut self) -> bool {
+        if !self.selection.is_empty() {
+            self.replace_range(None, "");
+            return true;
+        }
+        let cursor = self.selection.head;
+        if cursor == 0 {
+            return false;
+        }
+        let target = self.prev_word_offset(cursor);
+        if target >= cursor {
+            return false;
+        }
+        self.replace_range(Some(target..cursor), "");
+        true
+    }
+
+    pub fn delete_word_right(&mut self) -> bool {
+        if !self.selection.is_empty() {
+            self.replace_range(None, "");
+            return true;
+        }
+        let cursor = self.selection.head;
+        if cursor >= self.rope.len_bytes() {
+            return false;
+        }
+        let target = self.next_word_offset(cursor);
+        if target <= cursor {
+            return false;
+        }
+        self.replace_range(Some(cursor..target), "");
+        true
+    }
+
     pub fn move_left(&mut self, extend: bool) {
         if !extend && !self.selection.is_empty() {
             self.move_to(self.selection.range().start);
@@ -307,6 +341,16 @@ impl TextBuffer {
             return;
         }
         let target = self.next_grapheme_offset(self.selection.head);
+        self.apply_horizontal_move(target, extend);
+    }
+
+    pub fn move_word_left(&mut self, extend: bool) {
+        let target = self.prev_word_offset(self.selection.head);
+        self.apply_horizontal_move(target, extend);
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        let target = self.next_word_offset(self.selection.head);
         self.apply_horizontal_move(target, extend);
     }
 
@@ -447,6 +491,43 @@ impl TextBuffer {
         line_range.start + next_grapheme(&line, byte_offset - line_range.start)
     }
 
+    fn prev_word_offset(&self, byte_offset: usize) -> usize {
+        let clamped = self.clamp_byte_to_char_boundary(byte_offset);
+        if clamped == 0 {
+            return 0;
+        }
+        let row = self.rope.char_to_line(self.rope.byte_to_char(clamped));
+        let line_range = self.line_byte_range(row);
+        if clamped <= line_range.start {
+            return self.line_byte_range(row - 1).end;
+        }
+        let line = self.slice_to_string(line_range.start..clamped);
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        let rel = prev_word_char_index(chars.iter().map(|&(_, c)| c));
+        line_range.start + chars.get(rel).map_or(line.len(), |&(i, _)| i)
+    }
+
+    fn next_word_offset(&self, byte_offset: usize) -> usize {
+        let clamped = self.clamp_byte_to_char_boundary(byte_offset);
+        let total = self.rope.len_bytes();
+        if clamped >= total {
+            return total;
+        }
+        let row = self.rope.char_to_line(self.rope.byte_to_char(clamped));
+        let line_range = self.line_byte_range(row);
+        if clamped >= line_range.end {
+            return if row + 1 >= self.line_count() {
+                total
+            } else {
+                self.line_byte_range(row + 1).start
+            };
+        }
+        let line = self.slice_to_string(clamped..line_range.end);
+        let chars: Vec<(usize, char)> = line.char_indices().collect();
+        let rel = next_word_char_index(chars.iter().map(|&(_, c)| c));
+        clamped + chars.get(rel).map_or(line.len(), |&(i, _)| i)
+    }
+
     fn clamp_byte_to_char_boundary(&self, byte_offset: usize) -> usize {
         let clamped = byte_offset.min(self.rope.len_bytes());
         let char_idx = self.rope.byte_to_char(clamped);
@@ -457,6 +538,73 @@ impl TextBuffer {
             candidate
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WordCharClass {
+    Newline,
+    Space,
+    Word,
+    Punct,
+}
+
+pub(crate) fn word_char_class(ch: char) -> WordCharClass {
+    if ch == '\n' {
+        WordCharClass::Newline
+    } else if ch.is_whitespace() {
+        WordCharClass::Space
+    } else if ch.is_alphanumeric() || ch == '_' {
+        WordCharClass::Word
+    } else {
+        WordCharClass::Punct
+    }
+}
+
+/// Returns the char index (in `0..=chars.len()`) reached when stepping one word left from the end.
+pub(crate) fn prev_word_char_index(chars: impl DoubleEndedIterator<Item = char> + ExactSizeIterator) -> usize {
+    let items: Vec<char> = chars.collect();
+    let mut idx = items.len();
+    if idx == 0 {
+        return 0;
+    }
+    if word_char_class(items[idx - 1]) == WordCharClass::Newline {
+        return idx - 1;
+    }
+    while idx > 0 && word_char_class(items[idx - 1]) == WordCharClass::Space {
+        idx -= 1;
+    }
+    if idx == 0 || word_char_class(items[idx - 1]) == WordCharClass::Newline {
+        return idx;
+    }
+    let target = word_char_class(items[idx - 1]);
+    while idx > 0 && word_char_class(items[idx - 1]) == target {
+        idx -= 1;
+    }
+    idx
+}
+
+/// Returns the char index (in `0..=chars.len()`) reached when stepping one word right from `0`.
+pub(crate) fn next_word_char_index(chars: impl Iterator<Item = char>) -> usize {
+    let items: Vec<char> = chars.collect();
+    let len = items.len();
+    let mut idx = 0;
+    if idx >= len {
+        return 0;
+    }
+    if word_char_class(items[idx]) == WordCharClass::Newline {
+        return 1;
+    }
+    while idx < len && word_char_class(items[idx]) == WordCharClass::Space {
+        idx += 1;
+    }
+    if idx >= len || word_char_class(items[idx]) == WordCharClass::Newline {
+        return idx;
+    }
+    let target = word_char_class(items[idx]);
+    while idx < len && word_char_class(items[idx]) == target {
+        idx += 1;
+    }
+    idx
 }
 
 fn normalize_newlines(input: &str) -> String {
@@ -536,5 +684,49 @@ mod tests {
         assert_eq!(buf.cursor_line_col(), (2, 3)); // clamped to end of "hi"
         buf.move_down(false);
         assert_eq!(buf.cursor_line_col(), (3, 6)); // restored goal col
+    }
+
+    #[test]
+    fn word_navigation_and_deletion_respect_word_punctuation_and_newline_boundaries() {
+        let mut buf = TextBuffer::from_raw("hello   world.foo\nnext", LineEnding::Lf);
+        buf.move_to("hello   world.foo".len());
+
+        // Ctrl+Backspace deletes word ("foo"), then ".", then "world", then trailing spaces?
+        assert!(buf.delete_word_left());
+        assert_eq!(buf.text(), "hello   world.\nnext");
+        assert!(buf.delete_word_left());
+        assert_eq!(buf.text(), "hello   world\nnext");
+        assert!(buf.delete_word_left());
+        assert_eq!(buf.text(), "hello   \nnext");
+        assert!(buf.delete_word_left());
+        assert_eq!(buf.text(), "\nnext");
+
+        // Undo restores cleanly
+        assert!(buf.undo());
+        assert_eq!(buf.text(), "hello   \nnext");
+
+        // Word movement and Ctrl+Delete
+        let mut nav = TextBuffer::from_raw("alpha   beta.gamma\nomega", LineEnding::Lf);
+        nav.move_word_right(false);
+        assert_eq!(nav.cursor_offset(), "alpha".len());
+        nav.move_word_right(false);
+        assert_eq!(nav.cursor_offset(), "alpha   beta".len());
+        nav.move_word_left(false);
+        assert_eq!(nav.cursor_offset(), "alpha   ".len());
+
+        nav.move_word_left(true); // select "   " + "alpha"
+        assert_eq!(nav.selection().range(), 0.."alpha   ".len());
+        assert!(nav.delete_word_left()); // deletes active selection
+        assert_eq!(nav.text(), "beta.gamma\nomega");
+
+        assert!(nav.delete_word_right());
+        assert_eq!(nav.text(), ".gamma\nomega");
+        assert!(nav.delete_word_right());
+        assert_eq!(nav.text(), "gamma\nomega");
+
+        // At newline boundary, Ctrl+Backspace on "omega" crosses newline only after "omega" or from line start
+        nav.move_to("gamma\n".len());
+        assert!(nav.delete_word_left());
+        assert_eq!(nav.text(), "gammaomega");
     }
 }

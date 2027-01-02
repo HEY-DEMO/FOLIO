@@ -18,6 +18,20 @@ macro_rules! primary {
     };
 }
 
+#[cfg(target_os = "macos")]
+macro_rules! word_mod {
+    ($key:literal) => {
+        concat!("alt-", $key)
+    };
+}
+
+#[cfg(not(target_os = "macos"))]
+macro_rules! word_mod {
+    ($key:literal) => {
+        concat!("ctrl-", $key)
+    };
+}
+
 /// Registers cross-platform default keybindings (`cmd` on macOS, `ctrl` elsewhere).
 pub fn register_keybindings(cx: &mut App) {
     cx.bind_keys([
@@ -50,16 +64,22 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new(primary!("a"), SelectAll, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("left", MoveLeft, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("right", MoveRight, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(word_mod!("left"), MoveWordLeft, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(word_mod!("right"), MoveWordRight, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("up", MoveUp, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("shift-left", SelectLeft, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(word_mod!("shift-left"), SelectWordLeft, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(word_mod!("shift-right"), SelectWordRight, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("shift-up", SelectUp, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("shift-down", SelectDown, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("home", LineHome, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("end", LineEnd, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("backspace", Backspace, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("delete", Delete, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(word_mod!("backspace"), DeleteWordLeft, Some(EDITOR_KEY_CONTEXT)),
+        KeyBinding::new(word_mod!("delete"), DeleteWordRight, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("enter", InsertNewline, Some(EDITOR_KEY_CONTEXT)),
         KeyBinding::new("tab", InsertTab, Some(EDITOR_KEY_CONTEXT)),
     ]);
