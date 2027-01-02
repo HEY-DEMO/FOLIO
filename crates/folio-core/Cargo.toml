@@ -1,6 +1,6 @@
 [package]
 name = "folio-core"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 description = "Shared core domain, storage, journal, sidebar, and GitHub sync engine for FOLIO."
 license = "MIT"
