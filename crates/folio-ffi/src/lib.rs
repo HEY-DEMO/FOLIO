@@ -1277,26 +1277,101 @@ pub struct FolioEngine {
 #[cfg(target_os = "android")]
 static INIT_ANDROID_CERTS: std::sync::Once = std::sync::Once::new();
 
+#[cfg(any(target_os = "android", test))]
+fn extract_pem_certificates(raw: &str) -> Vec<String> {
+    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+    const END: &str = "-----END CERTIFICATE-----";
+    let mut certs = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find(BEGIN) {
+        let after_start = &rest[start..];
+        let Some(end_rel) = after_start.find(END) else {
+            break;
+        };
+        let end = end_rel + END.len();
+        certs.push(after_start[..end].trim().to_owned());
+        rest = &after_start[end..];
+    }
+    certs
+}
+
+#[cfg(any(target_os = "android", test))]
+fn build_ca_bundle_from_dirs(dirs: &[&Path], out_file: &Path) -> Option<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let mut pem = String::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for block in extract_pem_certificates(&text) {
+                if seen.insert(block.clone()) {
+                    pem.push_str(&block);
+                    pem.push('\n');
+                }
+            }
+        }
+    }
+    if pem.is_empty() {
+        return None;
+    }
+    if let Some(parent) = out_file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(out_file, pem.as_bytes()).ok()?;
+    Some(out_file.to_path_buf())
+}
+
+#[cfg(any(target_os = "android", test))]
+fn resolve_android_ssl_cert_file(app_data_dir: &Path, system_dirs: &[&Path]) -> Option<PathBuf> {
+    let preferred = app_data_dir.join("ca-certificates.pem");
+    if let Ok(meta) = std::fs::metadata(&preferred)
+        && meta.is_file()
+        && meta.len() > 0
+    {
+        return Some(preferred);
+    }
+    build_ca_bundle_from_dirs(system_dirs, &preferred)
+}
+
+#[cfg(target_os = "android")]
+fn configure_android_ssl_certs(app_data_dir: &Path) {
+    let system_dirs = [
+        Path::new("/apex/com.android.conscrypt/cacerts"),
+        Path::new("/system/etc/security/cacerts"),
+    ];
+    if let Some(cert_file) = resolve_android_ssl_cert_file(app_data_dir, &system_dirs)
+        && unsafe { git2::opts::set_ssl_cert_file(&cert_file) }.is_ok()
+    {
+        return;
+    }
+    for dir in system_dirs {
+        let has_files = std::fs::read_dir(dir)
+            .ok()
+            .is_some_and(|mut it| it.next().is_some());
+        if has_files && unsafe { git2::opts::set_ssl_cert_dir(dir) }.is_ok() {
+            break;
+        }
+    }
+}
+
 impl FolioEngine {
     pub fn with_github_client(
         app_data_dir: String,
         token_store: Box<dyn FfiTokenStore>,
         github: Arc<dyn GitHubClient>,
     ) -> Arc<Self> {
-        #[cfg(target_os = "android")]
-        INIT_ANDROID_CERTS.call_once(|| {
-            for candidate in [
-                "/apex/com.android.conscrypt/cacerts",
-                "/system/etc/security/cacerts",
-            ] {
-                let p = Path::new(candidate);
-                if p.is_dir() && unsafe { git2::opts::set_ssl_cert_dir(p) }.is_ok() {
-                    break;
-                }
-            }
-        });
         let dir = PathBuf::from(app_data_dir);
         let _ = std::fs::create_dir_all(&dir);
+        #[cfg(target_os = "android")]
+        INIT_ANDROID_CERTS.call_once(|| configure_android_ssl_certs(&dir));
         let sync_dir = dir.join("sync_repo");
         let _ = std::fs::create_dir_all(&sync_dir);
         Arc::new(Self {
@@ -3867,5 +3942,38 @@ mod tests {
         let cleared = engine.clear_app_lock_pin().unwrap();
         assert!(!cleared.enabled);
         assert!(!cleared.has_pin);
+    }
+
+    #[test]
+    fn android_ca_bundle_extracts_deduplicates_and_prefers_existing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let apex_dir = tmp.path().join("apex_cacerts");
+        let sys_dir = tmp.path().join("sys_cacerts");
+        let data_dir = tmp.path().join("folio_data");
+        std::fs::create_dir_all(&apex_dir).unwrap();
+        std::fs::create_dir_all(&sys_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let pem_a = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----";
+        let pem_b = "-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----";
+        std::fs::write(
+            apex_dir.join("11111111.0"),
+            format!("Certificate:\n    Subject: CN=CA1\n{pem_a}\nSHA1 Fingerprint=00:11\n"),
+        )
+        .unwrap();
+        std::fs::write(sys_dir.join("11111111.0"), pem_a).unwrap();
+        std::fs::write(sys_dir.join("22222222.0"), pem_b).unwrap();
+
+        let built = resolve_android_ssl_cert_file(&data_dir, &[&apex_dir, &sys_dir]).unwrap();
+        let contents = std::fs::read_to_string(&built).unwrap();
+        assert_eq!(contents.matches("-----BEGIN CERTIFICATE-----").count(), 2);
+        assert!(contents.contains("AAAA"));
+        assert!(contents.contains("BBBB"));
+
+        // Existing non-empty ca-certificates.pem (exported by Android TrustManagerFactory) takes priority.
+        let custom = "-----BEGIN CERTIFICATE-----\nKOTLIN\n-----END CERTIFICATE-----\n";
+        std::fs::write(data_dir.join("ca-certificates.pem"), custom).unwrap();
+        let preferred = resolve_android_ssl_cert_file(&data_dir, &[&apex_dir, &sys_dir]).unwrap();
+        assert_eq!(std::fs::read_to_string(preferred).unwrap(), custom);
     }
 }

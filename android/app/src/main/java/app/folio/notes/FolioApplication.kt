@@ -5,6 +5,7 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import app.folio.notes.data.AndroidTokenStore
+import app.folio.notes.data.exportSystemCaBundle
 import app.folio.notes.sync.FolioSyncWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,7 @@ class FolioApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val dataDir = File(filesDir, "folio_data").apply { mkdirs() }
+        exportSystemCaBundle(File(dataDir, "ca-certificates.pem"))
         try {
             engine = FolioEngine(dataDir.absolutePath, AndroidTokenStore(this))
         } catch (t: Throwable) {

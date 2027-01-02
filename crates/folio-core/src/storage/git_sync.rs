@@ -498,6 +498,11 @@ fn is_auth_error(err: &git2::Error) -> bool {
 }
 
 fn map_git_auth_error(err: git2::Error, action: &str) -> StorageError {
+    if err.class() == git2::ErrorClass::Ssl {
+        return StorageError::Sync(format!(
+            "GitHub SSL certificate verification failed during Git {action}: {err}"
+        ));
+    }
     let lower = err.message().to_ascii_lowercase();
     if lower.contains("403") {
         return StorageError::Sync(format!(
