@@ -2,15 +2,18 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ObjectFit,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, img, prelude::*, px, rgb, rgba,
+    AnimationExt, AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ObjectFit, ParentElement, SpringAnimation, StatefulInteractiveElement, Styled, Window, div, img,
+    prelude::*, px, rgb, rgba,
 };
 
 use crate::app::analytics::MoodInsightsReport;
 use crate::app::journal::MOOD_EMOJIS;
 use crate::app::theme::Theme;
 use crate::storage::assets::MemoryGalleryItem;
-use crate::storage::config_store::DailyJournalReminderConfig;
+
+use super::icons::{FolioIcon, lucide_icon};
+use super::primitives::FolioSprings;
 
 #[derive(Clone, Debug)]
 pub struct MoodInsightsModalState {
@@ -68,8 +71,6 @@ pub struct MoodInsightsActions {
     pub on_close: GallerySharedSimpleCb,
     pub on_select_window: GalleryWindowCb,
     pub on_open_note_rel: GalleryStringCb,
-    pub on_toggle_daily_reminder: GallerySimpleCb,
-    pub on_cycle_reminder_hour: GallerySimpleCb,
     pub on_key_down: GalleryKeyCb,
 }
 
@@ -102,7 +103,6 @@ fn emoji_for_score(score: u8) -> &'static str {
 
 pub fn render_mood_insights_modal(
     state: &MoodInsightsModalState,
-    daily_reminder: &DailyJournalReminderConfig,
     theme: &Theme,
     actions: MoodInsightsActions,
 ) -> AnyElement {
@@ -281,9 +281,9 @@ pub fn render_mood_insights_modal(
                 .max_h(px(640.0))
                 .overflow_y_scroll()
                 .rounded(px(12.0))
-                .bg(theme.bg_chrome)
+                .bg(theme.bg_elevated)
                 .border_1()
-                .border_color(theme.border_hairline)
+                .border_color(theme.border_subtle)
                 .shadow_lg()
                 .p(px(18.0))
                 .flex()
@@ -291,6 +291,11 @@ pub fn render_mood_insights_modal(
                 .gap(px(14.0))
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .on_key_down(move |ev, w, cx| (actions.on_key_down)(ev, w, cx))
+                .with_spring(
+                    "ins-dialog-pop",
+                    SpringAnimation::new(FolioSprings::POP).to(1.0).from(0.84),
+                    |el, v| el.opacity(v),
+                )
                 .child(
                     div()
                         .flex()
@@ -306,14 +311,15 @@ pub fn render_mood_insights_modal(
                         .child(
                             div()
                                 .id("ins-close")
-                                .px(px(8.0))
-                                .py(px(4.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(26.0))
                                 .rounded(px(6.0))
                                 .cursor_pointer()
                                 .hover(move |s| s.bg(hover))
-                                .text_color(theme.text_secondary)
                                 .on_click(move |_, w, cx| close_btn(w, cx))
-                                .child("×"),
+                                .child(lucide_icon(FolioIcon::X, 15.0, theme.text_secondary)),
                         ),
                 )
                 .child(window_chips)
@@ -353,71 +359,7 @@ pub fn render_mood_insights_modal(
                             .child(div().text_size(px(12.0)).font_weight(gpui::FontWeight::MEDIUM).text_color(theme.text_secondary).child("Recent Check-ins"))
                             .child(trend_rows),
                     )
-                })
-                .child(
-                    div()
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(theme.border_hairline)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.text_primary)
-                                .child("Daily Journal Habit Reminder"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .id("ins-habit-time")
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(theme.bg_canvas)
-                                        .border_1()
-                                        .border_color(theme.border_hairline)
-                                        .text_size(px(11.5))
-                                        .text_color(theme.text_secondary)
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(hover))
-                                        .on_click(move |_, w, cx| (actions.on_cycle_reminder_hour)(w, cx))
-                                        .child(format!("{:02}:{:02}", daily_reminder.hour, daily_reminder.minute)),
-                                )
-                                .child(
-                                    div()
-                                        .id("ins-habit-toggle")
-                                        .px(px(9.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(if daily_reminder.enabled {
-                                            theme.bg_card_selected
-                                        } else {
-                                            theme.bg_canvas
-                                        })
-                                        .border_1()
-                                        .border_color(if daily_reminder.enabled {
-                                            theme.accent_primary
-                                        } else {
-                                            theme.border_hairline
-                                        })
-                                        .text_size(px(11.5))
-                                        .text_color(if daily_reminder.enabled {
-                                            theme.accent_primary
-                                        } else {
-                                            theme.text_muted
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(move |_, w, cx| (actions.on_toggle_daily_reminder)(w, cx))
-                                        .child(if daily_reminder.enabled { "ON" } else { "OFF" }),
-                                ),
-                        ),
-                ),
+                }),
         )
         .into_any_element()
 }
@@ -529,9 +471,9 @@ pub fn render_memory_gallery_modal(
                 .max_h(px(660.0))
                 .overflow_y_scroll()
                 .rounded(px(12.0))
-                .bg(theme.bg_chrome)
+                .bg(theme.bg_elevated)
                 .border_1()
-                .border_color(theme.border_hairline)
+                .border_color(theme.border_subtle)
                 .shadow_lg()
                 .p(px(18.0))
                 .flex()
@@ -539,6 +481,11 @@ pub fn render_memory_gallery_modal(
                 .gap(px(12.0))
                 .on_click(|_, _, cx| cx.stop_propagation())
                 .on_key_down(move |ev, w, cx| (actions.on_key_down)(ev, w, cx))
+                .with_spring(
+                    "mem-dialog-pop",
+                    SpringAnimation::new(FolioSprings::POP).to(1.0).from(0.84),
+                    |el, v| el.opacity(v),
+                )
                 .child(
                     div()
                         .flex()
@@ -647,37 +594,43 @@ pub fn render_memory_gallery_modal(
                                             .child(
                                                 div()
                                                     .id("mem-lb-prev")
-                                                    .px(px(7.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(theme.bg_chrome)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(26.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(theme.bg_card)
                                                     .cursor_pointer()
                                                     .hover(move |s| s.bg(hover))
                                                     .on_click(move |_, w, cx| step_prev(-1, w, cx))
-                                                    .child("‹"),
+                                                    .child(lucide_icon(FolioIcon::ChevronLeft, 14.0, theme.text_primary)),
                                             )
                                             .child(
                                                 div()
                                                     .id("mem-lb-next")
-                                                    .px(px(7.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(theme.bg_chrome)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(26.0))
+                                                    .rounded(px(6.0))
+                                                    .bg(theme.bg_card)
                                                     .cursor_pointer()
                                                     .hover(move |s| s.bg(hover))
                                                     .on_click(move |_, w, cx| step_next(1, w, cx))
-                                                    .child("›"),
+                                                    .child(lucide_icon(FolioIcon::ChevronRight, 14.0, theme.text_primary)),
                                             )
                                             .child(
                                                 div()
                                                     .id("mem-lb-close")
-                                                    .px(px(7.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(26.0))
+                                                    .rounded(px(6.0))
                                                     .cursor_pointer()
                                                     .hover(move |s| s.bg(hover))
                                                     .on_click(move |_, w, cx| (close_lb_cb)(w, cx))
-                                                    .child("×"),
+                                                    .child(lucide_icon(FolioIcon::X, 14.0, theme.text_secondary)),
                                             ),
                                     ),
                             )

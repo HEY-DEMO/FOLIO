@@ -38,4 +38,4 @@ Name: "{group}\FOLIO"; Filename: "{app}\folio.exe"
 Name: "{autodesktop}\FOLIO"; Filename: "{app}\folio.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\folio.exe"; Description: "{cm:LaunchProgram,FOLIO}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\folio.exe"; Description: "{cm:LaunchProgram,FOLIO}"; Flags: nowait postinstall

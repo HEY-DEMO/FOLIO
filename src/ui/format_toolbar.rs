@@ -2,10 +2,10 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, Context, CursorStyle, ElementInputHandler, Entity, EntityInputHandler,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, UTF16Selection,
-    Window, canvas, deferred, div, px, rgba,
+    AnimationExt, AnyElement, App, Context, CursorStyle, ElementInputHandler, Entity,
+    EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, SharedString, SpringAnimation,
+    StatefulInteractiveElement, Styled, UTF16Selection, Window, canvas, deferred, div, px, rgba,
 };
 
 use crate::app::actions::{Backspace, Delete, SelectAll};
@@ -14,13 +14,27 @@ use crate::app::keymap::EDITOR_KEY_CONTEXT;
 use crate::app::theme::{Theme, parse_hex_hsla};
 use crate::core::markdown::{InlineStyle, InlineStylePatch};
 
+use super::icons::{FolioIcon, lucide_icon};
+use super::primitives::FolioSprings;
+
+pub const FORMAT_TOOLBAR_HEIGHT: f32 = 38.0;
+pub const TOOLBAR_MENU_COUNT: usize = 4;
+
+pub fn toolbar_menu_icon(menu: ToolbarMenu) -> FolioIcon {
+    match menu {
+        ToolbarMenu::Font => FolioIcon::Type,
+        ToolbarMenu::Size => FolioIcon::ALargeSmall,
+        ToolbarMenu::TextColor => FolioIcon::Palette,
+        ToolbarMenu::Highlight => FolioIcon::Highlighter,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolbarMenu {
     Font,
     Size,
     TextColor,
     Highlight,
-    Defaults,
 }
 
 /// Small single-line text field used by toolbar popups (font search and hex color inputs).
@@ -407,9 +421,6 @@ pub const HIGHLIGHT_SWATCHES: &[(&str, Option<&str>)] = &[
 
 pub type ToolbarMenuCallback = Arc<dyn Fn(ToolbarMenu, &mut Window, &mut App)>;
 pub type ApplyStyleCallback = Arc<dyn Fn(InlineStylePatch, &mut Window, &mut App)>;
-pub type SetFontCallback = Arc<dyn Fn(String, &mut Window, &mut App)>;
-pub type SetSizeCallback = Arc<dyn Fn(f32, &mut Window, &mut App)>;
-pub type SetColorCallback = Arc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 pub type ToolbarActionCallback = Box<dyn Fn(&mut Window, &mut App)>;
 
 pub struct FormatToolbarActions {
@@ -418,11 +429,6 @@ pub struct FormatToolbarActions {
     pub on_clear_style: ToolbarActionCallback,
     pub on_insert_image: ToolbarActionCallback,
     pub on_toggle_raw_mode: ToolbarActionCallback,
-    pub on_set_default_font: SetFontCallback,
-    pub on_set_default_size: SetSizeCallback,
-    pub on_set_default_text_color: SetColorCallback,
-    pub on_set_default_accent_color: SetColorCallback,
-    pub on_toggle_theme: ToolbarActionCallback,
 }
 
 fn chip_button(
@@ -432,19 +438,36 @@ fn chip_button(
     theme: &Theme,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    icon_chip_button(id, None, Some(label), active, theme, on_click)
+}
+
+fn icon_chip_button(
+    id: &'static str,
+    icon: Option<FolioIcon>,
+    label: Option<String>,
+    active: bool,
+    theme: &Theme,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
     let hover = theme.bg_tab_hover;
-    div()
+    let fg = if active {
+        theme.accent_primary
+    } else {
+        theme.text_primary
+    };
+    let mut el = div()
         .id(id)
         .flex()
         .items_center()
-        .gap(px(4.0))
+        .justify_center()
+        .gap(px(5.0))
         .h(px(26.0))
         .px(px(8.0))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .bg(if active {
-            theme.bg_tab_active
+            theme.accent_soft
         } else {
-            theme.bg_chrome
+            theme.bg_card
         })
         .border_1()
         .border_color(if active {
@@ -453,16 +476,30 @@ fn chip_button(
             theme.border_hairline
         })
         .text_size(px(11.5))
-        .text_color(if active {
-            theme.accent_primary
-        } else {
-            theme.text_primary
-        })
+        .text_color(fg)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, w, cx| on_click(w, cx))
-        .child(label)
+        .on_click(move |_, w, cx| on_click(w, cx));
+    if let Some(icon_kind) = icon {
+        el = el.child(lucide_icon(icon_kind, 13.0, fg));
+    }
+    if let Some(text) = label {
+        el = el.child(text);
+    }
+    el
+}
+
+fn segment_group(theme: &Theme) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .p(px(2.0))
+        .rounded(px(8.0))
+        .bg(theme.bg_canvas)
+        .border_1()
+        .border_color(theme.border_hairline)
 }
 
 fn popup_shell(
@@ -478,11 +515,11 @@ fn popup_shell(
         .absolute()
         .top(px(top))
         .w(px(width))
-        .p(px(6.0))
-        .rounded(px(8.0))
-        .bg(theme.bg_chrome)
+        .p(px(8.0))
+        .rounded(px(10.0))
+        .bg(theme.bg_elevated)
         .border_1()
-        .border_color(theme.border_hairline)
+        .border_color(theme.border_subtle)
         .shadow_lg()
         .flex()
         .flex_col()
@@ -531,8 +568,7 @@ pub fn render_format_toolbar(
     let toggle_font = actions.on_toggle_menu.clone();
     let toggle_size = actions.on_toggle_menu.clone();
     let toggle_color = actions.on_toggle_menu.clone();
-    let toggle_hl = actions.on_toggle_menu.clone();
-    let toggle_def = actions.on_toggle_menu;
+    let toggle_hl = actions.on_toggle_menu;
 
     let font_label = format!(
         "Font: {}",
@@ -571,9 +607,9 @@ pub fn render_format_toolbar(
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .w_full()
-        .h(px(36.0))
+        .h(px(FORMAT_TOOLBAR_HEIGHT))
         .px(px(12.0))
         .bg(theme.bg_chrome)
         .border_b_1()
@@ -583,94 +619,102 @@ pub fn render_format_toolbar(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .child(chip_button(
-                    "fmt-font-btn",
-                    font_label,
-                    active_menu == Some(ToolbarMenu::Font),
-                    theme,
-                    move |w, cx| toggle_font(ToolbarMenu::Font, w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-size-btn",
-                    size_label,
-                    active_menu == Some(ToolbarMenu::Size),
-                    theme,
-                    move |w, cx| toggle_size(ToolbarMenu::Size, w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-bold-btn",
-                    "B".to_owned(),
-                    active_style.bold,
-                    theme,
-                    move |w, cx| bold_apply(bold_patch.clone(), w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-italic-btn",
-                    "I".to_owned(),
-                    active_style.italic,
-                    theme,
-                    move |w, cx| italic_apply(italic_patch.clone(), w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-underline-btn",
-                    "U".to_owned(),
-                    active_style.underline,
-                    theme,
-                    move |w, cx| underline_apply(underline_patch.clone(), w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-color-btn",
-                    "A Color".to_owned(),
-                    active_menu == Some(ToolbarMenu::TextColor),
-                    theme,
-                    move |w, cx| toggle_color(ToolbarMenu::TextColor, w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-highlight-btn",
-                    "Highlight".to_owned(),
-                    active_menu == Some(ToolbarMenu::Highlight),
-                    theme,
-                    move |w, cx| toggle_hl(ToolbarMenu::Highlight, w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-clear-btn",
-                    "Clear".to_owned(),
-                    false,
-                    theme,
-                    move |w, cx| (actions.on_clear_style)(w, cx),
-                ))
-                .child(chip_button(
+                .gap(px(8.0))
+                .child(
+                    segment_group(theme)
+                        .child(icon_chip_button(
+                            "fmt-font-btn",
+                            Some(toolbar_menu_icon(ToolbarMenu::Font)),
+                            Some(font_label),
+                            active_menu == Some(ToolbarMenu::Font),
+                            theme,
+                            move |w, cx| toggle_font(ToolbarMenu::Font, w, cx),
+                        ))
+                        .child(icon_chip_button(
+                            "fmt-size-btn",
+                            Some(toolbar_menu_icon(ToolbarMenu::Size)),
+                            Some(size_label),
+                            active_menu == Some(ToolbarMenu::Size),
+                            theme,
+                            move |w, cx| toggle_size(ToolbarMenu::Size, w, cx),
+                        )),
+                )
+                .child(
+                    segment_group(theme)
+                        .child(icon_chip_button(
+                            "fmt-bold-btn",
+                            Some(FolioIcon::Bold),
+                            None,
+                            active_style.bold,
+                            theme,
+                            move |w, cx| bold_apply(bold_patch.clone(), w, cx),
+                        ))
+                        .child(icon_chip_button(
+                            "fmt-italic-btn",
+                            Some(FolioIcon::Italic),
+                            None,
+                            active_style.italic,
+                            theme,
+                            move |w, cx| italic_apply(italic_patch.clone(), w, cx),
+                        ))
+                        .child(icon_chip_button(
+                            "fmt-underline-btn",
+                            Some(FolioIcon::Underline),
+                            None,
+                            active_style.underline,
+                            theme,
+                            move |w, cx| underline_apply(underline_patch.clone(), w, cx),
+                        )),
+                )
+                .child(
+                    segment_group(theme)
+                        .child(icon_chip_button(
+                            "fmt-color-btn",
+                            Some(toolbar_menu_icon(ToolbarMenu::TextColor)),
+                            Some("Color".to_owned()),
+                            active_menu == Some(ToolbarMenu::TextColor),
+                            theme,
+                            move |w, cx| toggle_color(ToolbarMenu::TextColor, w, cx),
+                        ))
+                        .child(icon_chip_button(
+                            "fmt-highlight-btn",
+                            Some(toolbar_menu_icon(ToolbarMenu::Highlight)),
+                            Some("Highlight".to_owned()),
+                            active_menu == Some(ToolbarMenu::Highlight),
+                            theme,
+                            move |w, cx| toggle_hl(ToolbarMenu::Highlight, w, cx),
+                        ))
+                        .child(icon_chip_button(
+                            "fmt-clear-btn",
+                            Some(FolioIcon::Eraser),
+                            Some("Clear".to_owned()),
+                            false,
+                            theme,
+                            move |w, cx| (actions.on_clear_style)(w, cx),
+                        )),
+                )
+                .child(icon_chip_button(
                     "fmt-insert-image-btn",
-                    "+ Memory Image".to_owned(),
+                    Some(FolioIcon::ImagePlus),
+                    Some("Memory".to_owned()),
                     false,
                     theme,
                     move |w, cx| (actions.on_insert_image)(w, cx),
                 )),
         )
         .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(chip_button(
-                    "fmt-raw-toggle-btn",
-                    if raw_mode {
-                        "Live View".to_owned()
-                    } else {
-                        "Raw .md".to_owned()
-                    },
-                    raw_mode,
-                    theme,
-                    move |w, cx| (actions.on_toggle_raw_mode)(w, cx),
-                ))
-                .child(chip_button(
-                    "fmt-defaults-btn",
-                    "Defaults".to_owned(),
-                    active_menu == Some(ToolbarMenu::Defaults),
-                    theme,
-                    move |w, cx| toggle_def(ToolbarMenu::Defaults, w, cx),
-                )),
+            segment_group(theme).child(icon_chip_button(
+                "fmt-raw-toggle-btn",
+                Some(FolioIcon::Code2),
+                Some(if raw_mode {
+                    "Live View".to_owned()
+                } else {
+                    "Raw .md".to_owned()
+                }),
+                raw_mode,
+                theme,
+                move |w, cx| (actions.on_toggle_raw_mode)(w, cx),
+            )),
         );
 
     if let Some(menu) = active_menu {
@@ -934,141 +978,33 @@ pub fn render_format_toolbar(
                     .child(hex_row);
                 list.into_any_element()
             }
-            ToolbarMenu::Defaults => {
-                let set_font = actions.on_set_default_font;
-                let set_size = actions.on_set_default_size;
-                let set_text = actions.on_set_default_text_color;
-                let set_accent = actions.on_set_default_accent_color;
-                let toggle_theme = actions.on_toggle_theme;
-
-                let mut font_row = div().flex().flex_wrap().gap(px(4.0));
-                for (i, font_name) in all_fonts.into_iter().take(10).enumerate() {
-                    let active = config.editor_font_family == font_name;
-                    let cb = set_font.clone();
-                    let name_val = font_name.clone();
-                    font_row = font_row.child(
-                        div()
-                            .id(("def-font", i))
-                            .px(px(7.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
-                            .bg(if active { theme.bg_tab_active } else { theme.bg_canvas })
-                            .border_1()
-                            .border_color(if active { theme.accent_primary } else { theme.border_hairline })
-                            .text_size(px(11.0))
-                            .text_color(if active { theme.accent_primary } else { theme.text_primary })
-                            .cursor_pointer()
-                            .on_click(move |_, w, cx| cb(name_val.clone(), w, cx))
-                            .child(font_name),
-                    );
-                }
-
-                let mut size_row = div().flex().flex_wrap().gap(px(4.0));
-                for (i, &sz) in FONT_SIZES.iter().enumerate() {
-                    let active = (config.editor_font_size - sz).abs() < 0.5;
-                    let cb = set_size.clone();
-                    size_row = size_row.child(
-                        div()
-                            .id(("def-size", i))
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
-                            .bg(if active { theme.bg_tab_active } else { theme.bg_canvas })
-                            .border_1()
-                            .border_color(if active { theme.accent_primary } else { theme.border_hairline })
-                            .text_size(px(11.0))
-                            .text_color(if active { theme.accent_primary } else { theme.text_primary })
-                            .cursor_pointer()
-                            .on_click(move |_, w, cx| cb(sz, w, cx))
-                            .child(format!("{}", sz as u32)),
-                    );
-                }
-
-                let mut text_row = div().flex().flex_wrap().gap(px(4.0));
-                for (i, &(_lbl, hex_opt)) in TEXT_COLOR_SWATCHES.iter().enumerate() {
-                    let active = config.editor_text_color.as_deref() == hex_opt;
-                    let cb = set_text.clone();
-                    let swatch = hex_opt
-                        .and_then(parse_hex_hsla)
-                        .unwrap_or(theme.text_primary);
-                    let hex_owned = hex_opt.map(ToOwned::to_owned);
-                    text_row = text_row.child(
-                        div()
-                            .id(("def-txt-c", i))
-                            .size(px(18.0))
-                            .rounded(px(4.0))
-                            .bg(swatch)
-                            .border_1()
-                            .border_color(if active { theme.accent_primary } else { theme.border_hairline })
-                            .cursor_pointer()
-                            .on_click(move |_, w, cx| cb(hex_owned.clone(), w, cx)),
-                    );
-                }
-
-                let accent_opts: &[Option<&str>] = &[
-                    None,
-                    Some("#60a5fa"),
-                    Some("#34d399"),
-                    Some("#fbbf24"),
-                    Some("#f472b6"),
-                    Some("#c084fc"),
-                ];
-                let mut accent_row = div().flex().flex_wrap().gap(px(6.0));
-                for (i, &hex_opt) in accent_opts.iter().enumerate() {
-                    let active = config.editor_accent_color.as_deref() == hex_opt;
-                    let cb = set_accent.clone();
-                    let swatch = hex_opt
-                        .and_then(parse_hex_hsla)
-                        .unwrap_or(theme.accent_primary);
-                    let hex_owned = hex_opt.map(ToOwned::to_owned);
-                    accent_row = accent_row.child(
-                        div()
-                            .id(("def-acc-c", i))
-                            .size(px(18.0))
-                            .rounded(px(4.0))
-                            .bg(swatch)
-                            .border_1()
-                            .border_color(if active { theme.text_primary } else { theme.border_hairline })
-                            .cursor_pointer()
-                            .on_click(move |_, w, cx| cb(hex_owned.clone(), w, cx)),
-                    );
-                }
-
-                popup_shell("fmt-defaults-menu", 36.0, None, Some(12.0), 300.0, theme)
-                    .p(px(12.0))
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(theme.text_primary)
-                                    .child("Editor Defaults (Saved to config.toml)"),
-                            )
-                            .child(chip_button(
-                                "def-theme-btn",
-                                if theme.is_dark { "Light".to_owned() } else { "Dark".to_owned() },
-                                false,
-                                theme,
-                                move |w, cx| (toggle_theme)(w, cx),
-                            )),
-                    )
-                    .child(div().text_size(px(11.0)).text_color(theme.text_secondary).child("Default Font"))
-                    .child(font_row)
-                    .child(div().text_size(px(11.0)).text_color(theme.text_secondary).child("Default Size (px, 10-48)"))
-                    .child(size_row)
-                    .child(div().text_size(px(11.0)).text_color(theme.text_secondary).child("Default Text Color"))
-                    .child(text_row)
-                    .child(div().text_size(px(11.0)).text_color(theme.text_secondary).child("Accent Color"))
-                    .child(accent_row)
-                    .into_any_element()
-            }
         };
-        bar = bar.child(deferred(popup).with_priority(100));
+        let animated_popup = div()
+            .id(("fmt-popup-anim", active_menu.map(|m| m as usize).unwrap_or(99)))
+            .with_spring(
+                ("fmt-popup-spring", active_menu.map(|m| m as usize).unwrap_or(99)),
+                SpringAnimation::new(FolioSprings::POP).to(1.0).from(0.75),
+                |el, v| el.opacity(v),
+            )
+            .child(popup);
+        bar = bar.child(deferred(animated_popup).with_priority(100));
     }
 
     bar.into_any_element()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_toolbar_exposes_studio_height_and_lucide_menu_icons() {
+        assert!((FORMAT_TOOLBAR_HEIGHT - 38.0).abs() < f32::EPSILON);
+        assert_eq!(TOOLBAR_MENU_COUNT, 4);
+        assert_eq!(toolbar_menu_icon(ToolbarMenu::Font), FolioIcon::Type);
+        assert_eq!(toolbar_menu_icon(ToolbarMenu::Size), FolioIcon::ALargeSmall);
+        assert_eq!(toolbar_menu_icon(ToolbarMenu::TextColor), FolioIcon::Palette);
+        assert_eq!(toolbar_menu_icon(ToolbarMenu::Highlight), FolioIcon::Highlighter);
+    }
+}
+

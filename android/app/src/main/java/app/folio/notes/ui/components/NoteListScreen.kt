@@ -1,5 +1,6 @@
 package app.folio.notes.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,28 +23,43 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.notes.ui.theme.FolioPalette
+import app.folio.notes.ui.theme.FolioShapes
 import uniffi.folio_ffi.FolioHeatmapDay
 import uniffi.folio_ffi.FolioMonthHeatmap
 import uniffi.folio_ffi.FolioNoteCard
@@ -108,21 +125,33 @@ private fun sortLabel(sort: FolioNoteSortOrder): String = when (sort) {
     FolioNoteSortOrder.TITLE_ASC -> "A–Z"
 }
 
-private fun heatmapCellColor(day: FolioHeatmapDay, palette: FolioPalette): Color = when (day.mood?.toInt()) {
-    1 -> Color(0x55EF4444)
-    2 -> Color(0x55F97316)
-    3 -> Color(0x55EAB308)
-    4 -> Color(0x6622C55E)
-    5 -> Color(0x883B82F6)
-    else -> when (day.activityLevel.toInt()) {
-        0 -> palette.bgChrome
-        1 -> Color(0x3060A5FA)
-        2 -> Color(0x5560A5FA)
-        3 -> Color(0x8060A5FA)
-        else -> palette.accentPrimary
+sealed interface PendingSwipeUndo {
+    data class Trashed(val trashId: String, val title: String) : PendingSwipeUndo
+    data class Archived(val path: String, val previousArchived: Boolean, val title: String) : PendingSwipeUndo
+}
+
+fun formatSwipeUndoLabel(undo: PendingSwipeUndo): String = when (undo) {
+    is PendingSwipeUndo.Trashed -> "Moved \"${undo.title}\" to Trash"
+    is PendingSwipeUndo.Archived -> if (undo.previousArchived) {
+        "Unarchived \"${undo.title}\""
+    } else {
+        "Archived \"${undo.title}\""
     }
 }
 
+fun resolveHeatmapToggleLabel(collapsed: Boolean): String =
+    if (collapsed) "Show Calendar Heatmap" else "Hide Calendar Heatmap"
+
+private fun heatmapCellColor(day: FolioHeatmapDay, palette: FolioPalette): Color =
+    day.mood?.let { palette.moodTint(it) } ?: when (day.activityLevel.toInt()) {
+        0 -> palette.bgCanvas
+        1 -> palette.accentPrimary.copy(alpha = 0.20f)
+        2 -> palette.accentPrimary.copy(alpha = 0.36f)
+        3 -> palette.accentPrimary.copy(alpha = 0.56f)
+        else -> palette.accentPrimary
+    }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NoteListScreen(
     palette: FolioPalette,
@@ -134,6 +163,7 @@ fun NoteListScreen(
     cards: List<FolioNoteCard>,
     heatmap: FolioMonthHeatmap?,
     selectedDateIso: String,
+    pendingSwipeUndo: PendingSwipeUndo? = null,
     onBackToEditor: () -> Unit,
     onNewNote: () -> Unit,
     onSelectScope: (FolioNoteListScope) -> Unit,
@@ -143,10 +173,13 @@ fun NoteListScreen(
     onNextMonth: () -> Unit,
     onSelectHeatmapDate: (String) -> Unit,
     onOpenCard: (FolioNoteCard) -> Unit,
+    onArchiveCard: (FolioNoteCard) -> Unit = {},
+    onTrashCard: (FolioNoteCard) -> Unit = {},
+    onUndoSwipe: () -> Unit = {},
+    onDismissSwipeUndo: () -> Unit = {},
     onRestoreTrash: (String) -> Unit,
     onDeleteTrashForever: (String) -> Unit,
     onEmptyTrash: () -> Unit,
-    onOpenInsights: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     if (trashMode) {
@@ -161,22 +194,24 @@ fun NoteListScreen(
         )
         return
     }
-    Column(
+    var heatmapCollapsed by remember { mutableStateOf(false) }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(palette.bgCanvas),
     ) {
-        // Header row + Sort + New Note + Back
+    Column(
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        // Header row + Sort
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(palette.bgChrome)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBackToEditor) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back to editor", tint = palette.textPrimary)
-            }
             Text(
                 text = when (scope) {
                     is FolioNoteListScope.AllNotes -> "All Notes"
@@ -194,25 +229,17 @@ fun NoteListScreen(
             )
             Surface(
                 onClick = onCycleSort,
-                shape = RoundedCornerShape(8.dp),
-                color = palette.bgTabActive,
-                border = BorderStroke(1.dp, palette.borderHairline),
+                shape = CircleShape,
+                color = palette.bgCard,
+                border = BorderStroke(1.dp, palette.borderSubtle),
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
                     Text(sortLabel(sort), color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            IconButton(onClick = onNewNote) {
-                Icon(Icons.Rounded.Add, contentDescription = "New note", tint = palette.accentPrimary)
-            }
-            if (scope is FolioNoteListScope.Journals) {
-                TextButton(onClick = onOpenInsights) {
-                    Text("Insights", color = palette.accentPrimary)
                 }
             }
         }
@@ -245,19 +272,19 @@ fun NoteListScreen(
             }
         }
 
-        // Search input
+        // Search pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.bgChrome)
-                .border(1.dp, palette.borderHairline, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .clip(CircleShape)
+                .background(palette.bgCard)
+                .border(1.dp, palette.borderSubtle, CircleShape)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(10.dp))
             Box(modifier = Modifier.weight(1f)) {
                 if (searchQuery.isEmpty()) {
                     Text("Search notes & journals…", color = palette.textMuted, style = MaterialTheme.typography.bodyMedium)
@@ -285,19 +312,44 @@ fun NoteListScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 92.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (scope is FolioNoteListScope.Journals && heatmap != null) {
                 item(key = "heatmap") {
-                    ActivityHeatmapCard(
-                        palette = palette,
-                        heatmap = heatmap,
-                        selectedDateIso = selectedDateIso,
-                        onPrevMonth = onPrevMonth,
-                        onNextMonth = onNextMonth,
-                        onSelectDate = onSelectHeatmapDate,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(FolioShapes.SmallShape)
+                                .clickable { heatmapCollapsed = !heatmapCollapsed }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = resolveHeatmapToggleLabel(heatmapCollapsed),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                            )
+                            Icon(
+                                imageVector = if (heatmapCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        AnimatedVisibility(visible = !heatmapCollapsed) {
+                            ActivityHeatmapCard(
+                                palette = palette,
+                                heatmap = heatmap,
+                                selectedDateIso = selectedDateIso,
+                                onPrevMonth = onPrevMonth,
+                                onNextMonth = onNextMonth,
+                                onSelectDate = onSelectHeatmapDate,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -315,14 +367,114 @@ fun NoteListScreen(
                 }
             } else {
                 items(cards, key = { it.path }) { card ->
-                    NoteSummaryCard(
-                        palette = palette,
-                        card = card,
-                        onClick = { onOpenCard(card) },
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            when (value) {
+                                SwipeToDismissBoxValue.StartToEnd -> {
+                                    onArchiveCard(card)
+                                    false
+                                }
+                                SwipeToDismissBoxValue.EndToStart -> {
+                                    onTrashCard(card)
+                                    true
+                                }
+                                SwipeToDismissBoxValue.Settled -> false
+                            }
+                        },
                     )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        backgroundContent = {
+                            val dir = dismissState.dismissDirection
+                            val bgColor = when (dir) {
+                                SwipeToDismissBoxValue.StartToEnd -> palette.statusSuccess.copy(alpha = 0.22f)
+                                SwipeToDismissBoxValue.EndToStart -> palette.statusError.copy(alpha = 0.22f)
+                                else -> Color.Transparent
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(FolioShapes.FeedCardShape)
+                                    .background(bgColor)
+                                    .padding(horizontal = 20.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                    Arrangement.Start
+                                } else {
+                                    Arrangement.End
+                                },
+                            ) {
+                                if (dir == SwipeToDismissBoxValue.StartToEnd) {
+                                    Icon(
+                                        Icons.Rounded.Archive,
+                                        contentDescription = "Archive",
+                                        tint = palette.statusSuccess,
+                                    )
+                                } else if (dir == SwipeToDismissBoxValue.EndToStart) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Move to Trash",
+                                        tint = palette.statusError,
+                                    )
+                                }
+                            }
+                        },
+                    ) {
+                        NoteSummaryCard(
+                            palette = palette,
+                            card = card,
+                            onClick = { onOpenCard(card) },
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (pendingSwipeUndo != null) {
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 16.dp, end = 96.dp, bottom = 20.dp),
+            shape = FolioShapes.CardShape,
+            color = palette.bgElevated,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, palette.borderSubtle),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = formatSwipeUndoLabel(pendingSwipeUndo),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                TextButton(onClick = onUndoSwipe) {
+                    Text("UNDO", color = palette.accentPrimary, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = onDismissSwipeUndo, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+    }
+
+    ExtendedFloatingActionButton(
+        onClick = onNewNote,
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(end = 16.dp, bottom = 18.dp),
+        containerColor = palette.accentPrimary,
+        contentColor = palette.accentOnPrimary,
+        shape = FolioShapes.CardShape,
+        icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
+        text = { Text("New Note", fontWeight = FontWeight.SemiBold) },
+    )
     }
 }
 
@@ -469,9 +621,9 @@ private fun ActivityHeatmapCard(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = palette.bgChrome,
-        border = BorderStroke(1.dp, palette.borderHairline),
+        shape = FolioShapes.FeedCardShape,
+        color = palette.bgCard,
+        border = BorderStroke(1.dp, palette.borderSubtle),
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -555,9 +707,9 @@ private fun NoteSummaryCard(
     Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = palette.bgChrome,
-        border = BorderStroke(1.dp, palette.borderHairline),
+        shape = FolioShapes.FeedCardShape,
+        color = palette.bgCard,
+        border = BorderStroke(1.dp, palette.borderSubtle),
     ) {
         Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
             if (accentBar != null) {
@@ -593,7 +745,7 @@ private fun NoteSummaryCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (card.locked) {
-                            Text(text = "🔒", fontSize = 13.sp)
+                            Icon(Icons.Rounded.Lock, contentDescription = "Locked", tint = palette.accentPrimary, modifier = Modifier.size(14.dp))
                         }
                         if (card.pinned) {
                             Icon(Icons.Rounded.PushPin, contentDescription = "Pinned", tint = palette.accentPrimary, modifier = Modifier.size(14.dp))

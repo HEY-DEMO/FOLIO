@@ -74,6 +74,10 @@ use folio_core::trash::{
     move_to_trash as core_move_to_trash, purge_expired_trash as core_purge_expired_trash,
     restore_from_trash as core_restore_from_trash,
 };
+use folio_core::updates::{
+    UpdateError, UpdateInfo, UpdatePlatform, check_for_update as core_check_for_update,
+    download_update as core_download_update,
+};
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum FolioFfiError {
@@ -89,6 +93,8 @@ pub enum FolioFfiError {
     Sync { detail: String },
     #[error("{detail}")]
     Io { detail: String },
+    #[error("update error: {detail}")]
+    Update { detail: String },
 }
 
 impl From<StorageError> for FolioFfiError {
@@ -114,6 +120,14 @@ impl From<StorageError> for FolioFfiError {
             StorageError::Io(e) => Self::Io {
                 detail: e.to_string(),
             },
+        }
+    }
+}
+
+impl From<UpdateError> for FolioFfiError {
+    fn from(err: UpdateError) -> Self {
+        Self::Update {
+            detail: err.to_string(),
         }
     }
 }
@@ -243,6 +257,49 @@ pub struct FolioConfig {
     pub github_username: Option<String>,
     pub auth_mode: Option<FolioAuthMode>,
     pub favorite_categories: Vec<FolioFavoriteCategory>,
+    pub check_updates_on_startup: bool,
+    pub startup_prompt_answered: bool,
+    pub launch_on_startup: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FolioUpdateInfo {
+    pub version: String,
+    pub tag: String,
+    pub asset_name: String,
+    pub asset_url: String,
+    pub checksum_url: Option<String>,
+}
+
+impl From<UpdateInfo> for FolioUpdateInfo {
+    fn from(info: UpdateInfo) -> Self {
+        Self {
+            version: info.version,
+            tag: info.tag,
+            asset_name: info.asset_name,
+            asset_url: info.asset_url,
+            checksum_url: info.checksum_url,
+        }
+    }
+}
+
+impl From<FolioUpdateInfo> for UpdateInfo {
+    fn from(info: FolioUpdateInfo) -> Self {
+        Self {
+            version: info.version,
+            tag: info.tag,
+            asset_name: info.asset_name,
+            asset_url: info.asset_url,
+            checksum_url: info.checksum_url,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct FolioDownloadedUpdate {
+    pub path: String,
+    pub version: String,
+    pub asset_name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -996,6 +1053,9 @@ fn map_config(cfg: &StoredConfig, sync_folder_path: &Path) -> FolioConfig {
         github_username: cfg.sync.github_username.clone(),
         auth_mode: cfg.sync.auth_mode.map(Into::into),
         favorite_categories: to_ffi_categories(&cfg.favorite_categories),
+        check_updates_on_startup: cfg.check_updates_on_startup,
+        startup_prompt_answered: cfg.startup_prompt_answered,
+        launch_on_startup: cfg.launch_on_startup,
     }
 }
 
@@ -1350,6 +1410,59 @@ impl FolioEngine {
             .clone()
             .unwrap_or_else(|| self.default_sync_folder());
         Ok(map_config(&cfg, &sync_folder_path))
+    }
+
+    pub fn set_update_preferences(
+        &self,
+        check_updates_on_startup: Option<bool>,
+        startup_prompt_answered: Option<bool>,
+        launch_on_startup: Option<bool>,
+    ) -> Result<FolioConfig, FolioFfiError> {
+        let _guard = self.config_lock.lock().unwrap();
+        let mut cfg = self.load_stored_config()?;
+        if let Some(value) = check_updates_on_startup {
+            cfg.check_updates_on_startup = value;
+        }
+        if let Some(value) = startup_prompt_answered {
+            cfg.startup_prompt_answered = value;
+        }
+        if let Some(value) = launch_on_startup {
+            cfg.launch_on_startup = value;
+        }
+        self.save_stored_config(&cfg)?;
+        let sync_folder_path = cfg
+            .sync
+            .sync_folder
+            .clone()
+            .unwrap_or_else(|| self.default_sync_folder());
+        Ok(map_config(&cfg, &sync_folder_path))
+    }
+
+    pub fn check_for_update(
+        &self,
+        current_version: String,
+    ) -> Result<Option<FolioUpdateInfo>, FolioFfiError> {
+        let platform = if cfg!(target_os = "android") {
+            UpdatePlatform::Android
+        } else {
+            UpdatePlatform::Windows
+        };
+        let info = core_check_for_update(&current_version, platform)?;
+        Ok(info.map(Into::into))
+    }
+
+    pub fn download_update(
+        &self,
+        info: FolioUpdateInfo,
+        dest_dir: String,
+    ) -> Result<FolioDownloadedUpdate, FolioFfiError> {
+        let core_info: UpdateInfo = info.into();
+        let downloaded = core_download_update(&core_info, Path::new(&dest_dir))?;
+        Ok(FolioDownloadedUpdate {
+            path: path_to_string(&downloaded.path),
+            version: downloaded.version,
+            asset_name: downloaded.asset_name,
+        })
     }
 
     pub fn today_iso(&self) -> String {
@@ -3280,6 +3393,34 @@ mod tests {
         assert_eq!(cleared.editor_text_color, None);
         assert_eq!(cleared.editor_accent_color, None);
         assert_eq!(cleared.default_highlight_color, None);
+    }
+
+    #[test]
+    fn ffi_update_preferences_default_on_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Box::new(MemoryFfiTokens::default());
+        let engine = FolioEngine::new(dir.path().display().to_string(), tokens);
+
+        let initial = engine.config().unwrap();
+        assert!(initial.check_updates_on_startup);
+        assert!(!initial.startup_prompt_answered);
+        assert!(!initial.launch_on_startup);
+
+        let updated = engine
+            .set_update_preferences(Some(false), Some(true), Some(true))
+            .unwrap();
+        assert!(!updated.check_updates_on_startup);
+        assert!(updated.startup_prompt_answered);
+        assert!(updated.launch_on_startup);
+
+        let reloaded = engine.config().unwrap();
+        assert!(!reloaded.check_updates_on_startup);
+        assert!(reloaded.startup_prompt_answered);
+        assert!(reloaded.launch_on_startup);
+
+        let toggled = engine.set_update_preferences(Some(true), None, None).unwrap();
+        assert!(toggled.check_updates_on_startup);
+        assert!(toggled.launch_on_startup);
     }
 
     #[test]

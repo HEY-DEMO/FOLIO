@@ -20,6 +20,11 @@ import app.folio.notes.rich.toFfiStyle
 import app.folio.notes.rich.toRichStyle
 import app.folio.notes.sync.FolioReminderWorker
 import app.folio.notes.sync.FolioSyncWorker
+import app.folio.notes.ui.components.PendingSwipeUndo
+import app.folio.notes.update.PendingUpdateInstall
+import app.folio.notes.update.UpdateUiStatus
+import app.folio.notes.update.canInstallUpdate
+import app.folio.notes.ui.components.SettingsCategory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -60,6 +65,7 @@ import uniffi.folio_ffi.FolioSyncReport
 import uniffi.folio_ffi.FolioSyncStatus
 import uniffi.folio_ffi.FolioTextStats
 import uniffi.folio_ffi.FolioTrashItem
+import uniffi.folio_ffi.FolioUpdateInfo
 import uniffi.folio_ffi.FolioWeekDay
 import uniffi.folio_ffi.FolioWorkspaceFacets
 import java.io.File
@@ -209,6 +215,7 @@ data class FolioUiState(
     val listSort: FolioNoteSortOrder = FolioNoteSortOrder.UPDATED_DESC,
     val listSearchQuery: String = "",
     val noteCards: List<FolioNoteCard> = emptyList(),
+    val pendingSwipeUndo: PendingSwipeUndo? = null,
     val heatmapYear: Int = LocalDate.now().year,
     val heatmapMonth: Int = LocalDate.now().monthValue,
     val heatmap: FolioMonthHeatmap? = null,
@@ -231,11 +238,16 @@ data class FolioUiState(
     val appLockStatus: FolioAppLockStatus = FolioAppLockStatus(false, false, 5u, true),
     val appLocked: Boolean = false,
     val appLockError: String? = null,
-    val appLockDialogOpen: Boolean = false,
+    val settingsOpen: Boolean = false,
+    val settingsCategory: SettingsCategory = SettingsCategory.APPEARANCE,
     val noteLockDialogOpen: Boolean = false,
     val lockedNoteError: String? = null,
     val lockedDiskPaths: Set<String> = emptySet(),
     val tempUnlockedPaths: Set<String> = emptySet(),
+    val checkUpdatesOnStartup: Boolean = true,
+    val currentVersion: String = "",
+    val updateStatus: UpdateUiStatus = UpdateUiStatus.Idle,
+    val pendingUpdateInstall: PendingUpdateInstall? = null,
 ) {
     val activeTab: NoteTabUi? get() = tabs.firstOrNull { it.id == activeTabId }
     val activeCanonicalPath: String?
@@ -271,10 +283,20 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     private val activeTyping = ActiveTypingStyle()
     private val tempUnlockedRaw = mutableMapOf<String, String>()
     private var backgroundedAtMs: Long? = null
+    private var currentVersionName: String = "1.0.0"
+    private var updateCheckInFlight = false
+    private var pendingUpdateApk: PendingUpdateInstall? = null
+    private var updateRequestCounter = 0L
 
     init {
         viewModelScope.launch {
             val today = withContext(Dispatchers.IO) { engine.todayIso() }
+            val versionName = withContext(Dispatchers.IO) {
+                runCatching {
+                    app.packageManager.getPackageInfo(app.packageName, 0).versionName
+                }.getOrNull().orEmpty().ifBlank { "1.0.0" }
+            }
+            currentVersionName = versionName
             val cfg = withContext(Dispatchers.IO) { engine.config() }
             val appLock = withContext(Dispatchers.IO) { engine.appLockStatus() }
             val initStatus = withContext(Dispatchers.IO) { engine.initialSyncStatus() }
@@ -348,12 +370,20 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     appLockStatus = appLock,
                     appLocked = appLock.enabled && appLock.hasPin,
                     lockedDiskPaths = initLockedPaths,
+                    checkUpdatesOnStartup = cfg.checkUpdatesOnStartup,
+                    currentVersion = versionName,
+                    updateStatus = UpdateUiStatus.Idle,
+                    pendingUpdateInstall = null,
                 )
             }
             if (initStatus !is FolioSyncStatus.NotConnected) {
                 runLaunchPull()
             }
             startPeriodicSyncLoop()
+            startPendingInstallLoop()
+            if (cfg.checkUpdatesOnStartup) {
+                checkForUpdates(manual = false)
+            }
         }
     }
 
@@ -575,6 +605,117 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         selectJournalDate(isoDate)
     }
 
+    fun archiveCardFromList(card: FolioNoteCard) {
+        val nextArchived = !card.archived
+        val patch = FolioNoteMetadataPatch(
+            mood = null,
+            moodClear = false,
+            pinned = null,
+            archived = nextArchived,
+            locked = null,
+            color = null,
+            colorClear = false,
+            addTag = null,
+            removeTag = null,
+            weather = null,
+            weatherClear = false,
+            location = null,
+            locationClear = false,
+            reminder = null,
+            reminderClear = false,
+        )
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { engine.updateNoteMetadataAtPath(card.path, patch) }
+            }.onSuccess {
+                refreshWeekAndSidebar()
+                _state.update {
+                    it.copy(
+                        pendingSwipeUndo = PendingSwipeUndo.Archived(
+                            path = card.path,
+                            previousArchived = card.archived,
+                            title = card.title,
+                        ),
+                    )
+                }
+                scheduleDebouncedSync()
+            }.onFailure { err ->
+                _state.update { it.copy(toastMessage = err.message ?: "Archive update failed") }
+            }
+        }
+    }
+
+    fun trashCardFromList(card: FolioNoteCard) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { engine.moveToTrash(card.path) }
+            }.onSuccess { item ->
+                val activeTabMatch = _state.value.tabs.firstOrNull { it.path == card.path }
+                if (activeTabMatch != null) {
+                    forceCloseTab(activeTabMatch.id)
+                }
+                refreshWeekAndSidebar()
+                _state.update {
+                    it.copy(
+                        pendingSwipeUndo = PendingSwipeUndo.Trashed(
+                            trashId = item.id,
+                            title = item.title,
+                        ),
+                    )
+                }
+                scheduleDebouncedSync()
+            }.onFailure { err ->
+                _state.update { it.copy(toastMessage = err.message ?: "Move to Trash failed") }
+            }
+        }
+    }
+
+    fun undoPendingSwipe() {
+        val pending = _state.value.pendingSwipeUndo ?: return
+        _state.update { it.copy(pendingSwipeUndo = null) }
+        viewModelScope.launch {
+            when (pending) {
+                is PendingSwipeUndo.Trashed -> {
+                    runCatching {
+                        withContext(Dispatchers.IO) { engine.restoreFromTrash(pending.trashId) }
+                    }.onSuccess {
+                        refreshWeekAndSidebar()
+                        scheduleDebouncedSync()
+                    }
+                }
+                is PendingSwipeUndo.Archived -> {
+                    val revertPatch = FolioNoteMetadataPatch(
+                        mood = null,
+                        moodClear = false,
+                        pinned = null,
+                        archived = pending.previousArchived,
+                        locked = null,
+                        color = null,
+                        colorClear = false,
+                        addTag = null,
+                        removeTag = null,
+                        weather = null,
+                        weatherClear = false,
+                        location = null,
+                        locationClear = false,
+                        reminder = null,
+                        reminderClear = false,
+                    )
+                    runCatching {
+                        withContext(Dispatchers.IO) { engine.updateNoteMetadataAtPath(pending.path, revertPatch) }
+                    }.onSuccess {
+                        refreshWeekAndSidebar()
+                        scheduleDebouncedSync()
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissSwipeUndo() {
+        _state.update { it.copy(pendingSwipeUndo = null) }
+    }
+
     fun togglePropertiesSheet(open: Boolean? = null) {
         val nextOpen = open ?: !_state.value.propertiesSheetOpen
         _state.update { st -> st.copy(propertiesSheetOpen = nextOpen) }
@@ -764,12 +905,24 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun cycleDailyReminderHour() {
+    fun stepDailyReminderHour(delta: Int) {
         val cur = _state.value.dailyReminder
-        val nextHour = ((cur.hour.toInt() + 1) % 24).toUByte()
+        val nextHour = (((cur.hour.toInt() + delta) % 24) + 24) % 24
         viewModelScope.launch {
             val updated = withContext(Dispatchers.IO) {
-                engine.setDailyJournalReminder(cur.enabled, nextHour, cur.minute)
+                engine.setDailyJournalReminder(cur.enabled, nextHour.toUByte(), cur.minute)
+            }
+            _state.update { it.copy(dailyReminder = updated) }
+            refreshWeekAndSidebar()
+            FolioReminderWorker.scheduleChecks(app)
+        }
+    }
+
+    fun setDailyReminderMinute(minute: UByte) {
+        val cur = _state.value.dailyReminder
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                engine.setDailyJournalReminder(cur.enabled, cur.hour, minute)
             }
             _state.update { it.copy(dailyReminder = updated) }
             refreshWeekAndSidebar()
@@ -2222,7 +2375,174 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setCheckUpdatesOnStartup(enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                runCatching { engine.setUpdatePreferences(enabled, null, null) }.getOrNull()
+            }
+            if (updated != null) {
+                _state.update { it.copy(checkUpdatesOnStartup = updated.checkUpdatesOnStartup) }
+            } else {
+                _state.update { it.copy(toastMessage = "Could not save update setting.") }
+            }
+        }
+    }
+
+    fun checkForUpdates(manual: Boolean = true) {
+        if (updateCheckInFlight) {
+            if (manual) _state.update { it.copy(toastMessage = "An update check is already running.") }
+            return
+        }
+        if (pendingUpdateApk != null || _state.value.pendingUpdateInstall != null ||
+            _state.value.updateStatus is UpdateUiStatus.ReadyToInstall
+        ) {
+            if (manual) _state.update { it.copy(toastMessage = "An update is already ready to install.") }
+            return
+        }
+        updateCheckInFlight = true
+        if (manual) {
+            _state.update { it.copy(updateStatus = UpdateUiStatus.Checking, toastMessage = null) }
+        }
+        viewModelScope.launch {
+            val version = _state.value.currentVersion.ifBlank { currentVersionName }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { engine.checkForUpdate(version) }
+            }
+            updateCheckInFlight = false
+            result.fold(
+                onSuccess = { info ->
+                    if (info == null) {
+                        if (manual) _state.update { it.copy(updateStatus = UpdateUiStatus.UpToDate) }
+                    } else {
+                        _state.update { it.copy(updateStatus = UpdateUiStatus.Downloading(info.version)) }
+                        downloadUpdate(info, manual)
+                    }
+                },
+                onFailure = { err ->
+                    if (manual) {
+                        _state.update {
+                            it.copy(updateStatus = UpdateUiStatus.Error(err.message ?: "Update check failed"))
+                        }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun downloadUpdate(info: FolioUpdateInfo, manual: Boolean) {
+        viewModelScope.launch {
+            val destDir = File(app.cacheDir, "updates").apply { mkdirs() }
+            val result = withContext(Dispatchers.IO) {
+                runCatching { engine.downloadUpdate(info, destDir.absolutePath) }
+            }
+            result.fold(
+                onSuccess = { downloaded ->
+                    pendingUpdateApk = PendingUpdateInstall(downloaded.path, downloaded.version, 0L)
+                    _state.update {
+                        it.copy(updateStatus = UpdateUiStatus.ReadyToInstall(downloaded.version))
+                    }
+                    maybePromptPendingUpdateInstall()
+                },
+                onFailure = { err ->
+                    pendingUpdateApk = null
+                    if (manual) {
+                        _state.update {
+                            it.copy(updateStatus = UpdateUiStatus.Error(err.message ?: "Update download failed"))
+                        }
+                    } else {
+                        _state.update { it.copy(updateStatus = UpdateUiStatus.Idle) }
+                    }
+                },
+            )
+        }
+    }
+
+    private fun startPendingInstallLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(1000L)
+                maybePromptPendingUpdateInstall()
+            }
+        }
+    }
+
+    private fun maybePromptPendingUpdateInstall() {
+        val pending = pendingUpdateApk ?: return
+        val st = _state.value
+        if (st.pendingUpdateInstall != null) return
+        val blockedDialog = st.settingsOpen ||
+            st.pendingModal != null ||
+            st.noteLockDialogOpen ||
+            st.propertiesSheetOpen ||
+            st.selectedImageStartUtf16 != null
+        val hasUnsaved = journalDirty || st.tabs.any { it.isDirty }
+        if (!canInstallUpdate(
+                appLocked = st.appLocked,
+                hasUnsavedEdits = hasUnsaved,
+                hasBlockingDialog = blockedDialog,
+            )
+        ) {
+            return
+        }
+        updateRequestCounter += 1
+        _state.update {
+            it.copy(pendingUpdateInstall = pending.copy(requestId = updateRequestCounter))
+        }
+    }
+
+    fun retryPendingUpdateInstall() {
+        val existing = _state.value.pendingUpdateInstall
+        if (existing != null) {
+            updateRequestCounter += 1
+            _state.update {
+                it.copy(pendingUpdateInstall = existing.copy(requestId = updateRequestCounter))
+            }
+        } else {
+            maybePromptPendingUpdateInstall()
+        }
+    }
+
+    fun onUpdateInstallLaunched() {
+        pendingUpdateApk = null
+        _state.update {
+            it.copy(pendingUpdateInstall = null, updateStatus = UpdateUiStatus.Idle)
+        }
+    }
+
+    fun onUpdateInstallLaunchFailed(message: String) {
+        pendingUpdateApk = null
+        _state.update {
+            it.copy(
+                pendingUpdateInstall = null,
+                updateStatus = UpdateUiStatus.Error(message),
+                toastMessage = message,
+            )
+        }
+    }
+
+    fun openSettings(category: SettingsCategory = SettingsCategory.APPEARANCE) {
+        _state.update { it.copy(settingsOpen = true, settingsCategory = category) }
+        if (_state.value.syncModal == null) {
+            loadSyncModalSnapshot()
+        }
+    }
+
+    fun setSettingsCategory(category: SettingsCategory) {
+        _state.update { it.copy(settingsCategory = category) }
+        if (category == SettingsCategory.SYNC_BACKUP && _state.value.syncModal == null) {
+            loadSyncModalSnapshot()
+        }
+    }
+
+    fun closeSettings() {
+        _state.update { it.copy(settingsOpen = false, syncModal = null) }
+    }
+
     fun openSyncModal() {
+        openSettings(SettingsCategory.SYNC_BACKUP)
+    }
+
+    private fun loadSyncModalSnapshot() {
         viewModelScope.launch {
             val cfg = withContext(Dispatchers.IO) { engine.config() }
             val isConnected = cfg.githubUsername != null && withContext(Dispatchers.IO) { engine.hasStoredToken() }
@@ -2246,7 +2566,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeSyncModal() {
-        _state.update { it.copy(syncModal = null) }
+        closeSettings()
     }
 
     fun updateSyncModal(transform: (SyncModalUi) -> SyncModalUi) {
@@ -2405,14 +2725,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun openAppLockDialog() {
-        _state.update { it.copy(appLockDialogOpen = true) }
-    }
-
-    fun closeAppLockDialog() {
-        _state.update { it.copy(appLockDialogOpen = false) }
-    }
-
     fun saveAppLockPin(pin: String, idleMinutes: UInt, allowBio: Boolean) {
         viewModelScope.launch {
             runCatching {
@@ -2421,7 +2733,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                 _state.update {
                     it.copy(
                         appLockStatus = status,
-                        appLockDialogOpen = false,
                         appLockError = null,
                         toastMessage = "App Lock PIN enabled.",
                     )
@@ -2453,7 +2764,6 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         appLockStatus = status,
                         appLocked = false,
-                        appLockDialogOpen = false,
                         appLockError = null,
                         toastMessage = "App Lock PIN removed.",
                     )
@@ -2467,7 +2777,7 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
         _state.update {
             it.copy(
                 appLocked = it.appLockStatus.hasPin,
-                appLockDialogOpen = false,
+                settingsOpen = false,
                 noteLockDialogOpen = false,
                 appLockError = null,
                 tempUnlockedPaths = emptySet(),
@@ -2490,7 +2800,68 @@ class FolioViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openNoteLockDialog() {
-        _state.update { it.copy(noteLockDialogOpen = true, propertiesSheetOpen = false) }
+        val st = _state.value
+        val isJournal = st.journalsActive || st.activeTab == null
+        viewModelScope.launch {
+            if (isJournal) {
+                if (st.journalState?.exists != true && st.selectedDateIso.isNotEmpty()) {
+                    val created = runCatching {
+                        withContext(Dispatchers.IO) { engine.createDailyJournal(st.selectedDateIso) }
+                    }.getOrElse { err ->
+                        _state.update { it.copy(toastMessage = err.message ?: "Failed to create journal.") }
+                        return@launch
+                    }
+                    val spans = withContext(Dispatchers.IO) { engine.highlightMarkdown(created.body) }
+                    val stats = withContext(Dispatchers.IO) { engine.textStats(created.body, created.body.length.toUInt()) }
+                    val blocks = withContext(Dispatchers.IO) { mapRichBlocks(engine.richDocument(created.body)) }
+                    journalSavedBody = created.body
+                    journalSavedMood = created.mood
+                    journalDirty = false
+                    _state.update {
+                        it.copy(
+                            journalState = created,
+                            journalValue = TextFieldValue(created.body, TextRange(created.body.length)),
+                            journalSpans = spans,
+                            journalStats = stats,
+                            journalRichBlocks = blocks,
+                        )
+                    }
+                    refreshWeekAndSidebar()
+                }
+            } else {
+                val tab = st.activeTab
+                if (tab != null && tab.path == null) {
+                    val exportText = if (tab.lineEnding == "CRLF") {
+                        tab.value.text.replace("\n", "\r\n")
+                    } else {
+                        tab.value.text
+                    }
+                    val res = runCatching {
+                        withContext(Dispatchers.IO) {
+                            val created = engine.createRegularNote(null, tab.title)
+                            engine.writeNote(created.path, exportText, null, true)
+                        }
+                    }.getOrElse { err ->
+                        _state.update { it.copy(toastMessage = err.message ?: "Failed to save note before locking.") }
+                        return@launch
+                    }
+                    _state.update { cur ->
+                        cur.copy(tabs = cur.tabs.map {
+                            if (it.id == tab.id) {
+                                it.copy(
+                                    path = res.path,
+                                    title = res.title,
+                                    savedText = tab.value.text,
+                                    mtimeMs = res.mtimeMs,
+                                )
+                            } else it
+                        })
+                    }
+                    refreshWeekAndSidebar()
+                }
+            }
+            _state.update { it.copy(noteLockDialogOpen = true, propertiesSheetOpen = false) }
+        }
     }
 
     fun closeNoteLockDialog() {

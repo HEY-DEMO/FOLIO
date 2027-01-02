@@ -3,24 +3,31 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    AnimationExt as _, AnyElement, App, ElementId, FocusHandle, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, SpringAnimation, StatefulInteractiveElement, Styled, Window, div,
+    prelude::*, px,
 };
 
-use crate::app::actions::{NewNote, OpenJournals, OpenSyncSettings, ToggleSidebar, ToggleTheme};
+use crate::app::actions::{OpenSettings, ToggleSidebar};
 use crate::app::index::NoteListScope;
 use crate::app::metadata::NoteColor;
 use crate::app::sidebar::{
-    SidebarNoteEntry, SidebarScan, is_favorited_anywhere, search_notes,
+    SidebarNoteEntry, SidebarScan, is_favorited_anywhere,
 };
 use crate::app::sync::SyncStatus;
 use crate::app::theme::Theme;
 use crate::storage::config_store::{FavoriteCategory, SyncConfig};
 use crate::storage::platform::canonical_path_key;
 
+use super::icons::{FolioIcon, lucide_icon};
 use super::note_list_pane::note_color_hsla;
+use super::primitives::FolioSprings;
 
-pub const SIDEBAR_OPEN_WIDTH: f32 = 248.0;
+pub const SIDEBAR_OPEN_WIDTH: f32 = 232.0;
+
+pub const fn target_sidebar_width(is_open: bool) -> f32 {
+    if is_open { SIDEBAR_OPEN_WIDTH } else { 0.0 }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarInlineInput {
@@ -32,8 +39,6 @@ pub enum SidebarInlineInput {
 #[derive(Clone, Debug)]
 pub struct SidebarUiState {
     pub is_open: bool,
-    pub anim_progress: f32,
-    pub anim_start: Option<std::time::Instant>,
     pub search_focus: FocusHandle,
     pub search_query: String,
     pub search_active: bool,
@@ -48,8 +53,6 @@ impl SidebarUiState {
     pub fn new(cx: &mut App) -> Self {
         Self {
             is_open: false,
-            anim_progress: 0.0,
-            anim_start: None,
             search_focus: cx.focus_handle(),
             search_query: String::new(),
             search_active: false,
@@ -59,10 +62,6 @@ impl SidebarUiState {
             favorites_expanded: true,
             folders_expanded: true,
         }
-    }
-
-    pub fn current_width(&self) -> f32 {
-        SIDEBAR_OPEN_WIDTH * self.anim_progress.clamp(0.0, 1.0)
     }
 
     pub fn handle_key_down(&mut self, event: &KeyDownEvent) -> bool {
@@ -102,9 +101,6 @@ pub type SidebarKeyCallback = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub struct SidebarActions {
     pub on_back: SimpleCallback,
     pub on_forward: SimpleCallback,
-    pub on_focus_search: SimpleCallback,
-    pub on_clear_search: SimpleCallback,
-    pub on_toggle_all_notes: SimpleCallback,
     pub on_toggle_favorites_section: SimpleCallback,
     pub on_toggle_folders_section: SimpleCallback,
     pub on_open_note_path: PathCallback,
@@ -120,37 +116,22 @@ pub struct SidebarActions {
     pub on_select_trash: SimpleCallback,
     pub on_open_insights: SimpleCallback,
     pub on_open_memories: SimpleCallback,
-    pub on_export_workspace_zip: SimpleCallback,
-    pub on_open_app_lock: SimpleCallback,
-}
-
-/// Crisp geometric `[| ]` sidebar toggle glyph rendered directly with GPUI divs.
-pub fn sidebar_toggle_icon(color: gpui::Hsla) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .w(px(14.0))
-        .h(px(11.0))
-        .rounded(px(2.5))
-        .border_1()
-        .border_color(color)
-        .child(div().w(px(4.5)).h_full().border_r_1().border_color(color))
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn render_sidebar(
     ui_state: &SidebarUiState,
     scan: &SidebarScan,
-    open_notes: &[(PathBuf, String, String)],
+    _open_notes: &[(PathBuf, String, String)],
     active_note_path: Option<&Path>,
-    journals_active: bool,
+    _journals_active: bool,
     favorite_categories: &[FavoriteCategory],
     tags: &[(String, usize)],
     colors: &[(NoteColor, usize)],
     active_scope: &NoteListScope,
     trash_active: bool,
     trash_count: usize,
-    app_lock_enabled: bool,
+    _app_lock_enabled: bool,
     sync_config: &SyncConfig,
     sync_status: &SyncStatus,
     can_go_back: bool,
@@ -159,13 +140,10 @@ pub fn render_sidebar(
     actions: SidebarActions,
 ) -> AnyElement {
     let entries = &scan.notes;
-    let width = ui_state.current_width();
-    if width <= 0.5 {
-        return div().w(px(0.0)).h_full().into_any_element();
-    }
+    let target_w = target_sidebar_width(ui_state.is_open);
 
     let hover = theme.bg_tab_hover;
-    let active_bg = theme.bg_tab_active;
+    let active_bg = theme.bg_card_selected;
     let workspace_label = sync_config
         .sync_folder
         .as_ref()
@@ -178,13 +156,9 @@ pub fn render_sidebar(
         .as_deref()
         .and_then(|u| u.chars().next())
         .map(|c| c.to_ascii_uppercase().to_string())
-        .unwrap_or_else(|| "?".to_owned());
+        .unwrap_or_else(|| "F".to_owned());
 
-    let visible_entries = if ui_state.search_query.trim().is_empty() {
-        entries.to_vec()
-    } else {
-        search_notes(entries, open_notes, &ui_state.search_query)
-    };
+    let visible_entries = entries.to_vec();
 
     let mut inner = div()
         .id("sidebar-panel")
@@ -194,9 +168,9 @@ pub fn render_sidebar(
         .flex_shrink_0()
         .flex()
         .flex_col()
-        .gap(px(6.0))
+        .gap(px(8.0))
         .px(px(10.0))
-        .py(px(8.0))
+        .py(px(10.0))
         .bg(theme.bg_chrome)
         .border_r_1()
         .border_color(theme.border_hairline)
@@ -208,37 +182,37 @@ pub fn render_sidebar(
             .flex()
             .items_center()
             .justify_between()
-            .h(px(26.0))
+            .h(px(28.0))
             .child(
                 div()
                     .id("sidebar-collapse-btn")
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.0))
-                    .rounded(px(5.0))
+                    .size(px(26.0))
+                    .rounded(px(7.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(ToggleSidebar), cx);
                     })
-                    .child(sidebar_toggle_icon(theme.text_secondary)),
+                    .child(lucide_icon(FolioIcon::PanelLeft, 15.0, theme.text_secondary)),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(px(3.0))
                     .child(nav_arrow_btn(
                         "nav-back-btn",
-                        "<",
+                        FolioIcon::ChevronLeft,
                         can_go_back,
                         theme,
                         actions.on_back,
                     ))
                     .child(nav_arrow_btn(
                         "nav-forward-btn",
-                        ">",
+                        FolioIcon::ChevronRight,
                         can_go_forward,
                         theme,
                         actions.on_forward,
@@ -248,8 +222,8 @@ pub fn render_sidebar(
 
     // Row 2: Workspace / SyncFolder header + Account pill
     let dot_color = match sync_status {
-        SyncStatus::Synced => theme.accent_primary,
-        SyncStatus::OfflinePending | SyncStatus::PendingLocal => theme.text_primary,
+        SyncStatus::Synced => theme.status_success,
+        SyncStatus::OfflinePending | SyncStatus::PendingLocal => theme.status_warning,
         SyncStatus::Conflict { .. } | SyncStatus::Error(_) => theme.status_error,
         _ => theme.text_muted,
     };
@@ -265,21 +239,22 @@ pub fn render_sidebar(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
+                    .h(px(32.0))
                     .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(active_bg)
+                    .rounded(px(8.0))
+                    .bg(theme.bg_card)
                     .border_1()
-                    .border_color(theme.border_hairline)
+                    .border_color(theme.border_subtle)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSyncSettings), cx);
+                        window.dispatch_action(Box::new(OpenSettings), cx);
                     })
-                    .child(div().size(px(14.0)).rounded(px(3.0)).bg(dot_color))
+                    .child(div().size(px(8.0)).rounded_full().bg(dot_color))
                     .child(
                         div()
                             .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(theme.text_primary)
                             .truncate()
                             .child(workspace_label),
@@ -291,155 +266,44 @@ pub fn render_sidebar(
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.0))
+                    .size(px(30.0))
                     .rounded_full()
-                    .bg(active_bg)
+                    .bg(theme.accent_soft)
                     .border_1()
-                    .border_color(theme.border_hairline)
+                    .border_color(theme.border_subtle)
                     .text_size(px(11.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.accent_primary)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSyncSettings), cx);
+                        window.dispatch_action(Box::new(OpenSettings), cx);
                     })
                     .child(account_badge),
             ),
     );
 
-    // Row 3: Search input + "+" New Note button
-    let search_border = if ui_state.search_active {
-        theme.accent_primary
-    } else {
-        theme.border_hairline
-    };
-    let search_label = if ui_state.search_query.is_empty() {
-        "Search".to_owned()
-    } else {
-        ui_state.search_query.clone()
-    };
-    let search_text_color = if ui_state.search_query.is_empty() {
-        theme.text_secondary
-    } else {
-        theme.text_primary
-    };
-    inner = inner.child(
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .id("sidebar-search-box")
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .border_color(search_border)
-                    .bg(theme.bg_canvas)
-                    .cursor_text()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        (actions.on_focus_search)(window, cx);
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .truncate()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_muted)
-                                    .child("⌕"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .text_color(search_text_color)
-                                    .truncate()
-                                    .child(search_label),
-                            ),
-                    )
-                    .when(!ui_state.search_query.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .id("sidebar-search-clear")
-                                .px(px(4.0))
-                                .text_size(px(11.5))
-                                .text_color(theme.text_secondary)
-                                .cursor_pointer()
-                                .on_click(move |_, window, cx| {
-                                    cx.stop_propagation();
-                                    (actions.on_clear_search)(window, cx);
-                                })
-                                .child("×"),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id("sidebar-new-note-btn")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(28.0))
-                    .rounded(px(6.0))
-                    .bg(active_bg)
-                    .border_1()
-                    .border_color(theme.border_hairline)
-                    .text_size(px(14.0))
-                    .text_color(theme.text_primary)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(NewNote), cx);
-                    })
-                    .child("+"),
-            ),
-    );
-
-    // Primary nav items: All Notes, Journals, Archive, Settings, Theme
-    let select_archive = actions.on_select_scope.clone();
+    // Primary workspace views & Trash (single responsibility; Notes/Journals/Archive filters live in NoteListPane; Settings holds Lock/Backup/Theme)
     inner = inner
         .child(nav_item_row(
-            "nav-all-notes",
-            "▤",
-            format!("All Notes ({})", entries.len()),
-            !trash_active
-                && !journals_active
-                && ui_state.show_all_notes
-                && *active_scope == NoteListScope::AllNotes,
+            "nav-memories",
+            FolioIcon::Images,
+            "Memory Gallery".to_owned(),
+            false,
             theme,
-            move |w, cx| (actions.on_toggle_all_notes)(w, cx),
+            move |w, cx| (actions.on_open_memories)(w, cx),
         ))
         .child(nav_item_row(
-            "nav-journals",
-            "◫",
-            "Journals".to_owned(),
-            !trash_active && journals_active && *active_scope == NoteListScope::Journals,
+            "nav-insights",
+            FolioIcon::BarChart3,
+            "Mood Insights".to_owned(),
+            false,
             theme,
-            |window, cx| {
-                window.dispatch_action(Box::new(OpenJournals), cx);
-            },
-        ))
-        .child(nav_item_row(
-            "nav-archive",
-            "⌸",
-            "Archive".to_owned(),
-            !trash_active && *active_scope == NoteListScope::Archive,
-            theme,
-            move |w, cx| select_archive(NoteListScope::Archive, w, cx),
+            move |w, cx| (actions.on_open_insights)(w, cx),
         ))
         .child(nav_item_row(
             "nav-trash",
-            "⌫",
+            FolioIcon::Trash2,
             if trash_count == 0 {
                 "Trash".to_owned()
             } else {
@@ -448,66 +312,6 @@ pub fn render_sidebar(
             trash_active,
             theme,
             move |w, cx| (actions.on_select_trash)(w, cx),
-        ))
-        .child(nav_item_row(
-            "nav-insights",
-            "◔",
-            "Mood Insights".to_owned(),
-            false,
-            theme,
-            move |w, cx| (actions.on_open_insights)(w, cx),
-        ))
-        .child(nav_item_row(
-            "nav-memories",
-            "◧",
-            "Memory Gallery".to_owned(),
-            false,
-            theme,
-            move |w, cx| (actions.on_open_memories)(w, cx),
-        ))
-        .child(nav_item_row(
-            "nav-export-zip",
-            "⇩",
-            "Backup Workspace (.zip)".to_owned(),
-            false,
-            theme,
-            move |w, cx| (actions.on_export_workspace_zip)(w, cx),
-        ))
-        .child(nav_item_row(
-            "nav-settings-sync",
-            "⚙",
-            "Settings & GitHub Sync".to_owned(),
-            false,
-            theme,
-            |window, cx| {
-                window.dispatch_action(Box::new(OpenSyncSettings), cx);
-            },
-        ))
-        .child(nav_item_row(
-            "nav-app-lock",
-            "🔒",
-            if app_lock_enabled {
-                "App Lock (ON)".to_owned()
-            } else {
-                "App Lock".to_owned()
-            },
-            false,
-            theme,
-            move |w, cx| (actions.on_open_app_lock)(w, cx),
-        ))
-        .child(nav_item_row(
-            "nav-theme-row",
-            if theme.is_dark { "☀" } else { "☾" },
-            if theme.is_dark {
-                "Switch to Light Theme".to_owned()
-            } else {
-                "Switch to Dark Theme".to_owned()
-            },
-            false,
-            theme,
-            |window, cx| {
-                window.dispatch_action(Box::new(ToggleTheme), cx);
-            },
         ));
 
     // Scrollable lower sections: Tags, Colors, Favorites + Folders / Notes
@@ -557,10 +361,11 @@ pub fn render_sidebar(
         scroll_body = scroll_body
             .child(
                 div()
-                    .px(px(6.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.text_secondary)
-                    .child("Colors"),
+                    .px(px(8.0))
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .child("COLORS"),
             )
             .child(c_row);
     }
@@ -574,15 +379,19 @@ pub fn render_sidebar(
             t_row = t_row.child(
                 div()
                     .id(("sb-tag", i))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(5.0))
-                    .bg(if active_t { active_bg } else { theme.bg_canvas })
+                    .px(px(7.0))
+                    .py(px(2.5))
+                    .rounded(px(6.0))
+                    .bg(if active_t {
+                        theme.accent_soft
+                    } else {
+                        theme.bg_card
+                    })
                     .border_1()
                     .border_color(if active_t {
                         theme.accent_primary
                     } else {
-                        theme.border_hairline
+                        theme.border_subtle
                     })
                     .text_size(px(11.0))
                     .text_color(if active_t {
@@ -599,10 +408,11 @@ pub fn render_sidebar(
         scroll_body = scroll_body
             .child(
                 div()
-                    .px(px(6.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.text_secondary)
-                    .child("Tags"),
+                    .px(px(8.0))
+                    .text_size(px(10.5))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.text_muted)
+                    .child("TAGS"),
             )
             .child(t_row);
     }
@@ -649,23 +459,32 @@ pub fn render_sidebar(
         if favorite_categories.is_empty() {
             scroll_body = scroll_body.child(
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
                     .px(px(10.0))
                     .py(px(6.0))
                     .text_size(px(11.5))
                     .text_color(theme.text_muted)
-                    .child("☆ No favorites"),
+                    .child(lucide_icon(FolioIcon::Star, 12.0, theme.text_muted))
+                    .child("No favorites"),
             );
         } else {
             let mut fav_row_idx = 0usize;
             for cat in favorite_categories {
                 scroll_body = scroll_body.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
                         .px(px(8.0))
                         .pt(px(2.0))
                         .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_secondary)
                         .truncate()
-                        .child(format!("▸ {} ({})", cat.name, cat.notes.len())),
+                        .child(lucide_icon(FolioIcon::Star, 11.0, theme.accent_primary))
+                        .child(format!("{} ({})", cat.name, cat.notes.len())),
                 );
                 for fav_path in &cat.notes {
                     let key = canonical_path_key(fav_path);
@@ -790,7 +609,7 @@ pub fn render_sidebar(
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenSyncSettings), cx);
+                        window.dispatch_action(Box::new(OpenSettings), cx);
                     })
                     .child("Connect GitHub / Choose SyncFolder"),
             );
@@ -836,24 +655,30 @@ pub fn render_sidebar(
                                 .pt(px(4.0))
                                 .child(
                                     div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
                                         .text_size(px(11.5))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(theme.text_secondary)
                                         .truncate()
-                                        .child(format!("▸ {folder_name}")),
+                                        .child(lucide_icon(FolioIcon::Folder, 12.0, theme.text_muted))
+                                        .child(folder_name),
                                 )
                                 .child(
                                     div()
                                         .id(("folder-add-note", folder_idx))
-                                        .px(px(5.0))
-                                        .rounded(px(4.0))
-                                        .text_size(px(11.5))
-                                        .text_color(theme.text_muted)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(20.0))
+                                        .rounded(px(5.0))
                                         .cursor_pointer()
                                         .hover(move |s| s.bg(hover))
                                         .on_click(move |_, w, cx| {
                                             on_add_in_folder(Some(fname_cb.clone()), w, cx);
                                         })
-                                        .child("+"),
+                                        .child(lucide_icon(FolioIcon::Plus, 12.0, theme.text_muted)),
                                 ),
                         );
                     }
@@ -878,17 +703,23 @@ pub fn render_sidebar(
     inner = inner.child(scroll_body);
 
     div()
-        .w(px(width))
+        .id("sidebar-spring-shell")
+        .w(px(target_w))
         .h_full()
         .flex_shrink_0()
         .overflow_hidden()
         .child(inner)
+        .with_spring(
+            "sidebar-spring",
+            SpringAnimation::new(FolioSprings::PANE).to(target_w),
+            |el, w| el.w(px(w.max(0.0))),
+        )
         .into_any_element()
 }
 
 fn nav_arrow_btn(
     id: &'static str,
-    label: &'static str,
+    icon: FolioIcon,
     enabled: bool,
     theme: &Theme,
     on_click: SimpleCallback,
@@ -904,21 +735,19 @@ fn nav_arrow_btn(
         .flex()
         .items_center()
         .justify_center()
-        .size(px(22.0))
-        .rounded(px(4.0))
-        .text_size(px(13.0))
-        .text_color(color)
+        .size(px(24.0))
+        .rounded(px(6.0))
         .when(enabled, |el| {
             el.cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, w, cx| on_click(w, cx))
         })
-        .child(label)
+        .child(lucide_icon(icon, 13.5, color))
 }
 
 fn nav_item_row(
     id: &'static str,
-    icon: &'static str,
+    icon: FolioIcon,
     label: String,
     active: bool,
     theme: &Theme,
@@ -926,12 +755,12 @@ fn nav_item_row(
 ) -> impl IntoElement {
     let hover = theme.bg_tab_hover;
     let bg = if active {
-        theme.bg_tab_active
+        theme.accent_soft
     } else {
         gpui::hsla(0.0, 0.0, 0.0, 0.0)
     };
     let text = if active {
-        theme.text_primary
+        theme.accent_primary
     } else {
         theme.text_secondary
     };
@@ -940,16 +769,21 @@ fn nav_item_row(
         .flex()
         .items_center()
         .gap(px(8.0))
+        .h(px(30.0))
         .px(px(8.0))
-        .py(px(5.5))
-        .rounded(px(6.0))
+        .rounded(px(7.0))
         .bg(bg)
-        .text_size(px(12.5))
+        .text_size(px(13.0))
+        .font_weight(if active {
+            gpui::FontWeight::MEDIUM
+        } else {
+            gpui::FontWeight::NORMAL
+        })
         .text_color(text)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .on_click(move |_, w, cx| on_click(w, cx))
-        .child(div().w(px(14.0)).child(icon))
+        .child(lucide_icon(icon, 14.0, text))
         .child(div().truncate().child(label))
 }
 
@@ -960,19 +794,28 @@ fn section_header(
     theme: &Theme,
     on_toggle: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let arrow = if expanded { "▾" } else { "▸" };
     div()
         .id(id)
         .flex()
         .items_center()
         .gap(px(4.0))
-        .px(px(6.0))
+        .px(px(8.0))
         .py(px(2.0))
-        .text_size(px(11.0))
+        .text_size(px(10.5))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(theme.text_muted)
         .cursor_pointer()
         .on_click(move |_, w, cx| on_toggle(w, cx))
-        .child(format!("{title} {arrow}"))
+        .child(lucide_icon(
+            if expanded {
+                FolioIcon::ChevronRight
+            } else {
+                FolioIcon::ChevronLeft
+            },
+            10.5,
+            theme.text_muted,
+        ))
+        .child(title.to_ascii_uppercase())
 }
 
 fn note_row(
@@ -988,7 +831,7 @@ fn note_row(
         .is_some_and(|p| canonical_path_key(p) == canonical_path_key(&entry.path));
     let hover = theme.bg_tab_hover;
     let bg = if is_active {
-        theme.bg_tab_active
+        theme.accent_soft
     } else {
         gpui::hsla(0.0, 0.0, 0.0, 0.0)
     };
@@ -1006,9 +849,9 @@ fn note_row(
         .items_center()
         .justify_between()
         .gap(px(6.0))
+        .h(px(28.0))
         .px(px(8.0))
-        .py(px(4.5))
-        .rounded(px(5.0))
+        .rounded(px(6.0))
         .bg(bg)
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
@@ -1016,9 +859,9 @@ fn note_row(
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.0))
+                .text_size(px(12.5))
                 .text_color(if is_active {
-                    theme.text_primary
+                    theme.accent_primary
                 } else {
                     theme.text_secondary
                 })
@@ -1028,15 +871,17 @@ fn note_row(
         .child(
             div()
                 .id("star-btn")
-                .px(px(3.0))
-                .text_size(px(11.5))
-                .text_color(star_color)
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(18.0))
+                .rounded(px(4.0))
                 .cursor_pointer()
                 .on_click(move |_, w, cx| {
                     cx.stop_propagation();
                     on_toggle_fav(path_fav.clone(), w, cx);
                 })
-                .child(if starred { "★" } else { "☆" }),
+                .child(lucide_icon(FolioIcon::Star, 11.5, star_color)),
         )
 }
 
@@ -1063,9 +908,9 @@ fn inline_creation_row(
         .items_center()
         .gap(px(4.0))
         .mx(px(4.0))
-        .px(px(6.0))
-        .py(px(4.0))
-        .rounded(px(5.0))
+        .px(px(8.0))
+        .py(px(5.0))
+        .rounded(px(7.0))
         .bg(theme.bg_canvas)
         .border_1()
         .border_color(theme.accent_primary)
@@ -1080,12 +925,12 @@ fn inline_creation_row(
         .child(
             div()
                 .id("sidebar-inline-ok")
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(4.0))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(5.0))
                 .bg(theme.accent_primary)
                 .text_size(px(10.5))
-                .text_color(gpui::rgb(0xFFFFFF))
+                .text_color(theme.accent_on_primary)
                 .cursor_pointer()
                 .on_click(move |_, w, cx| on_commit(w, cx))
                 .child("Add"),
@@ -1093,14 +938,28 @@ fn inline_creation_row(
         .child(
             div()
                 .id("sidebar-inline-cancel")
-                .px(px(4.0))
-                .py(px(1.5))
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(px(20.0))
                 .rounded(px(4.0))
-                .text_size(px(11.0))
-                .text_color(theme.text_secondary)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover))
                 .on_click(move |_, w, cx| on_cancel(w, cx))
-                .child("×"),
+                .child(lucide_icon(FolioIcon::X, 11.5, theme.text_secondary)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_uses_studio_width_and_target_width_helper() {
+        assert_eq!(SIDEBAR_OPEN_WIDTH, 232.0);
+        let closed = false;
+        let open = true;
+        assert_eq!(target_sidebar_width(closed), 0.0);
+        assert_eq!(target_sidebar_width(open), 232.0);
+    }
 }

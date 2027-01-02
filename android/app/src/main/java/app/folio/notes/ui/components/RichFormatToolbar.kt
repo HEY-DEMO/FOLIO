@@ -1,5 +1,6 @@
 package app.folio.notes.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -7,23 +8,52 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.BorderColor
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.FormatBold
+import androidx.compose.material.icons.rounded.FormatClear
+import androidx.compose.material.icons.rounded.FormatItalic
+import androidx.compose.material.icons.rounded.FormatUnderlined
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,22 +61,51 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.folio.notes.rich.RichStyle
 import app.folio.notes.rich.StylePatch
 import app.folio.notes.ui.theme.FolioPalette
+import app.folio.notes.ui.theme.FolioShapes
 import app.folio.notes.ui.theme.parseHexColor
+import kotlin.math.roundToInt
 
-private enum class ToolbarMenu {
+enum class ToolbarMenu {
     FONT,
     SIZE,
     TEXT_COLOR,
     HIGHLIGHT,
+}
+
+data class FormatBarDisplayState(
+    val activeFontLabel: String,
+    val sizeLabel: String,
+    val sizePx: Float,
+    val isBold: Boolean,
+    val isItalic: Boolean,
+    val isUnderline: Boolean,
+)
+
+fun clampPickerFontSize(sizePx: Float): Float = sizePx.coerceIn(10f, 48f)
+
+fun formatBarDisplayState(
+    activeStyle: RichStyle,
+    defaultFontFamily: String,
+    defaultFontSize: Float,
+): FormatBarDisplayState {
+    val font = activeStyle.fontFamily ?: defaultFontFamily
+    val size = clampPickerFontSize(activeStyle.fontSize ?: defaultFontSize)
+    return FormatBarDisplayState(
+        activeFontLabel = font,
+        sizeLabel = "${size.roundToInt()}px",
+        sizePx = size,
+        isBold = activeStyle.bold,
+        isItalic = activeStyle.italic,
+        isUnderline = activeStyle.underline,
+    )
 }
 
 private val FONT_FAMILIES = listOf(
@@ -64,7 +123,7 @@ private val FONT_FAMILIES = listOf(
     "Roboto",
 )
 
-private val FONT_SIZES = listOf(10f, 11f, 12f, 14f, 16f, 18f, 20f, 22f, 24f, 28f, 32f, 36f, 40f, 44f, 48f)
+private val FONT_SIZE_PRESETS = listOf(12f, 15f, 18f, 22f, 28f, 36f)
 
 private val TEXT_COLOR_SWATCHES = listOf(
     "Default" to null,
@@ -100,15 +159,7 @@ private val HIGHLIGHT_SWATCHES = listOf(
     "Ice" to "#e0f2fe",
 )
 
-private val ACCENT_SWATCHES = listOf(
-    "Default" to null,
-    "Blue" to "#60a5fa",
-    "Emerald" to "#34d399",
-    "Amber" to "#fbbf24",
-    "Pink" to "#f472b6",
-    "Violet" to "#c084fc",
-)
-
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RichFormatToolbar(
     palette: FolioPalette,
@@ -116,316 +167,369 @@ fun RichFormatToolbar(
     rawMode: Boolean,
     defaultFontFamily: String,
     defaultFontSize: Float,
-    defaultTextColor: String?,
-    defaultAccentColor: String?,
     onApplyPatch: (StylePatch) -> Unit,
     onClearStyle: () -> Unit,
     onInsertImage: () -> Unit,
     onToggleRawMode: () -> Unit,
-    onSetDefaultFont: (String) -> Unit,
-    onSetDefaultSize: (Float) -> Unit,
-    onSetDefaultTextColor: (String?) -> Unit,
-    onSetDefaultAccentColor: (String?) -> Unit,
 ) {
-    var openMenu by remember { mutableStateOf<ToolbarMenu?>(null) }
-    var defaultsOpen by remember { mutableStateOf(false) }
+    var openSheet by remember { mutableStateOf<ToolbarMenu?>(null) }
+    val display = formatBarDisplayState(activeStyle, defaultFontFamily, defaultFontSize)
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(palette.bgChrome),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = CircleShape,
+            color = palette.bgElevated,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, palette.borderSubtle),
         ) {
-            Box {
-                ToolbarChip(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                PillChip(
                     palette = palette,
-                    label = "Font: ${activeStyle.fontFamily ?: defaultFontFamily}",
-                    active = openMenu == ToolbarMenu.FONT,
-                    onClick = {
-                        openMenu = if (openMenu == ToolbarMenu.FONT) null else ToolbarMenu.FONT
-                    },
+                    label = display.activeFontLabel,
+                    active = openSheet == ToolbarMenu.FONT,
+                    onClick = { openSheet = ToolbarMenu.FONT },
                 )
-                DropdownMenu(
-                    expanded = openMenu == ToolbarMenu.FONT,
-                    onDismissRequest = { openMenu = null },
-                    modifier = Modifier.width(240.dp),
+                PillChip(
+                    palette = palette,
+                    label = display.sizeLabel,
+                    active = openSheet == ToolbarMenu.SIZE,
+                    onClick = { openSheet = ToolbarMenu.SIZE },
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.FormatBold,
+                    contentDescription = "Bold",
+                    active = display.isBold,
+                    onClick = { onApplyPatch(StylePatch.toggleBold(activeStyle)) },
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.FormatItalic,
+                    contentDescription = "Italic",
+                    active = display.isItalic,
+                    onClick = { onApplyPatch(StylePatch.toggleItalic(activeStyle)) },
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.FormatUnderlined,
+                    contentDescription = "Underline",
+                    active = display.isUnderline,
+                    onClick = { onApplyPatch(StylePatch.toggleUnderline(activeStyle)) },
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.Palette,
+                    contentDescription = "Text Color",
+                    active = openSheet == ToolbarMenu.TEXT_COLOR,
+                    onClick = { openSheet = ToolbarMenu.TEXT_COLOR },
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.BorderColor,
+                    contentDescription = "Highlight",
+                    active = openSheet == ToolbarMenu.HIGHLIGHT,
+                    onClick = { openSheet = ToolbarMenu.HIGHLIGHT },
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.FormatClear,
+                    contentDescription = "Clear Formatting",
+                    active = false,
+                    onClick = onClearStyle,
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.AddPhotoAlternate,
+                    contentDescription = "Add Memory",
+                    active = false,
+                    onClick = onInsertImage,
+                )
+                PillIconChip(
+                    palette = palette,
+                    icon = Icons.Rounded.Code,
+                    contentDescription = if (rawMode) "Switch to Live View" else "Switch to Raw Markdown",
+                    active = rawMode,
+                    onClick = onToggleRawMode,
+                )
+            }
+        }
+    }
+
+    val sheetType = openSheet ?: return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = { openSheet = null },
+        sheetState = sheetState,
+        shape = FolioShapes.SheetShape,
+        containerColor = palette.bgElevated,
+        contentColor = palette.textPrimary,
+    ) {
+        when (sheetType) {
+            ToolbarMenu.FONT -> {
+                var query by remember { mutableStateOf("") }
+                val filtered = FONT_FAMILIES.filter {
+                    query.isBlank() || it.contains(query, ignoreCase = true)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    var query by remember { mutableStateOf("") }
+                    Text(
+                        text = "Font Family",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     OutlinedTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        label = { Text("Search fonts") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        placeholder = { Text("Search fonts…") },
+                        shape = FolioShapes.SmallShape,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                    FONT_FAMILIES
-                        .filter { query.isBlank() || it.contains(query, ignoreCase = true) }
-                        .forEach { family ->
-                            DropdownMenuItem(
-                                text = { Text(family) },
-                                onClick = {
-                                    onApplyPatch(StylePatch.setFontFamily(family))
-                                    openMenu = null
+                            .height(260.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        filtered.forEach { family ->
+                            val selected = display.activeFontLabel.equals(family, ignoreCase = true)
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = family,
+                                        color = if (selected) palette.accentPrimary else palette.textPrimary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
                                 },
+                                trailingContent = {
+                                    if (selected) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accentPrimary)
+                                    }
+                                },
+                                colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                                modifier = Modifier
+                                    .clip(FolioShapes.SmallShape)
+                                    .clickable {
+                                        onApplyPatch(StylePatch.setFontFamily(family))
+                                        openSheet = null
+                                    },
                             )
                         }
-                }
-            }
-
-            Box {
-                ToolbarChip(
-                    palette = palette,
-                    label = "${(activeStyle.fontSize ?: defaultFontSize).toInt()}px",
-                    active = openMenu == ToolbarMenu.SIZE,
-                    onClick = {
-                        openMenu = if (openMenu == ToolbarMenu.SIZE) null else ToolbarMenu.SIZE
-                    },
-                )
-                DropdownMenu(
-                    expanded = openMenu == ToolbarMenu.SIZE,
-                    onDismissRequest = { openMenu = null },
-                    modifier = Modifier.width(180.dp),
-                ) {
-                    FONT_SIZES.forEach { size ->
-                        val active = (activeStyle.fontSize ?: defaultFontSize) == size
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "${size.toInt()}px",
-                                    color = if (active) palette.accentPrimary else palette.textPrimary,
-                                )
-                            },
-                            onClick = {
-                                onApplyPatch(StylePatch.setFontSize(size))
-                                openMenu = null
-                            },
-                        )
                     }
                 }
             }
 
-            ToolbarChip(
-                palette = palette,
-                label = "B",
-                active = activeStyle.bold,
-                extraStyle = TextStyle(fontWeight = FontWeight.Bold),
-                onClick = { onApplyPatch(StylePatch.toggleBold(activeStyle)) },
-            )
-            ToolbarChip(
-                palette = palette,
-                label = "I",
-                active = activeStyle.italic,
-                extraStyle = TextStyle(fontStyle = FontStyle.Italic),
-                onClick = { onApplyPatch(StylePatch.toggleItalic(activeStyle)) },
-            )
-            ToolbarChip(
-                palette = palette,
-                label = "U",
-                active = activeStyle.underline,
-                extraStyle = TextStyle(textDecoration = TextDecoration.Underline),
-                onClick = { onApplyPatch(StylePatch.toggleUnderline(activeStyle)) },
-            )
-
-            Box {
-                ToolbarChip(
-                    palette = palette,
-                    label = "Color",
-                    active = openMenu == ToolbarMenu.TEXT_COLOR,
-                    onClick = {
-                        openMenu = if (openMenu == ToolbarMenu.TEXT_COLOR) null else ToolbarMenu.TEXT_COLOR
-                    },
-                )
-                DropdownMenu(
-                    expanded = openMenu == ToolbarMenu.TEXT_COLOR,
-                    onDismissRequest = { openMenu = null },
-                    modifier = Modifier.width(248.dp),
-                ) {
-                    SwatchGrid(
-                        palette = palette,
-                        swatches = TEXT_COLOR_SWATCHES,
-                        activeHex = activeStyle.color,
-                        onPick = { hex ->
-                            onApplyPatch(StylePatch.setColor(hex))
-                            openMenu = null
-                        },
-                    )
-                    HexApplyRow(
-                        palette = palette,
-                        onApply = { hex ->
-                            onApplyPatch(StylePatch(color = hex))
-                            openMenu = null
-                        },
-                    )
-                }
-            }
-
-            Box {
-                ToolbarChip(
-                    palette = palette,
-                    label = "Highlight",
-                    active = openMenu == ToolbarMenu.HIGHLIGHT,
-                    onClick = {
-                        openMenu = if (openMenu == ToolbarMenu.HIGHLIGHT) null else ToolbarMenu.HIGHLIGHT
-                    },
-                )
-                DropdownMenu(
-                    expanded = openMenu == ToolbarMenu.HIGHLIGHT,
-                    onDismissRequest = { openMenu = null },
-                    modifier = Modifier.width(248.dp),
-                ) {
-                    SwatchGrid(
-                        palette = palette,
-                        swatches = HIGHLIGHT_SWATCHES,
-                        activeHex = activeStyle.backgroundColor,
-                        onPick = { hex ->
-                            onApplyPatch(StylePatch.setBackgroundColor(hex))
-                            openMenu = null
-                        },
-                    )
-                    HexApplyRow(
-                        palette = palette,
-                        onApply = { hex ->
-                            onApplyPatch(StylePatch(backgroundColor = hex))
-                            openMenu = null
-                        },
-                    )
-                }
-            }
-
-            ToolbarChip(palette, "Clear", false, onClick = onClearStyle)
-            ToolbarChip(palette, "+ Image", false, onClick = onInsertImage)
-            ToolbarChip(palette, if (rawMode) "Live" else "Raw .md", rawMode, onClick = onToggleRawMode)
-            ToolbarChip(palette, "Defaults", false, onClick = { defaultsOpen = true })
-        }
-        HorizontalDivider(color = palette.borderHairline)
-    }
-
-    if (defaultsOpen) {
-        AlertDialog(
-            onDismissRequest = { defaultsOpen = false },
-            title = { Text("Editor Defaults") },
-            text = {
+            ToolbarMenu.SIZE -> {
+                var sliderSize by remember(display.sizePx) { mutableFloatStateOf(display.sizePx) }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .navigationBarsPadding()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text("Default Font", color = palette.textSecondary, fontSize = 11.sp)
-                    ChipRow(
-                        palette = palette,
-                        items = FONT_FAMILIES,
-                        activeItem = defaultFontFamily,
-                        label = { it },
-                        onPick = onSetDefaultFont,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Font Size",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "${sliderSize.roundToInt()} px",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.accentPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Slider(
+                        value = sliderSize,
+                        onValueChange = { sliderSize = clampPickerFontSize(it) },
+                        onValueChangeFinished = {
+                            onApplyPatch(StylePatch.setFontSize(sliderSize.roundToInt().toFloat()))
+                        },
+                        valueRange = 10f..48f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.accentPrimary,
+                            activeTrackColor = palette.accentPrimary,
+                            inactiveTrackColor = palette.borderSubtle,
+                        ),
                     )
-                    Text("Default Size (px, 10-48)", color = palette.textSecondary, fontSize = 11.sp)
-                    ChipRow(
-                        palette = palette,
-                        items = FONT_SIZES,
-                        activeItem = defaultFontSize,
-                        label = { it.toInt().toString() },
-                        onPick = onSetDefaultSize,
-                    )
-                    Text("Default Text Color", color = palette.textSecondary, fontSize = 11.sp)
-                    SwatchGrid(
-                        palette = palette,
-                        swatches = TEXT_COLOR_SWATCHES,
-                        activeHex = defaultTextColor,
-                        onPick = onSetDefaultTextColor,
-                    )
-                    Text("Accent Color", color = palette.textSecondary, fontSize = 11.sp)
-                    SwatchGrid(
-                        palette = palette,
-                        swatches = ACCENT_SWATCHES,
-                        activeHex = defaultAccentColor,
-                        onPick = onSetDefaultAccentColor,
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FONT_SIZE_PRESETS.forEach { preset ->
+                            val selected = sliderSize.roundToInt() == preset.toInt()
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    sliderSize = preset
+                                    onApplyPatch(StylePatch.setFontSize(preset))
+                                    openSheet = null
+                                },
+                                label = { Text("${preset.toInt()} px") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = palette.accentSoft,
+                                    selectedLabelColor = palette.accentPrimary,
+                                ),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { openSheet = null }) { Text("Close") }
+                        Spacer(modifier = Modifier.size(8.dp))
+                        Button(
+                            onClick = {
+                                onApplyPatch(StylePatch.setFontSize(sliderSize.roundToInt().toFloat()))
+                                openSheet = null
+                            },
+                        ) {
+                            Text("Apply Size")
+                        }
+                    }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { defaultsOpen = false }) { Text("Done") }
-            },
-        )
-    }
-}
+            }
 
-@Composable
-private fun <T> ChipRow(
-    palette: FolioPalette,
-    items: List<T>,
-    activeItem: T,
-    label: (T) -> String,
-    onPick: (T) -> Unit,
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        items.forEach { item ->
-            val active = item == activeItem
-            Text(
-                text = label(item),
-                color = if (active) palette.accentPrimary else palette.textPrimary,
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(if (active) palette.bgTabActive else palette.bgCanvas)
-                    .border(
-                        1.dp,
-                        if (active) palette.accentPrimary else palette.borderHairline,
-                        RoundedCornerShape(5.dp),
-                    )
-                    .clickable { onPick(item) }
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
-            )
+            ToolbarMenu.TEXT_COLOR -> {
+                ColorPickerSheetBody(
+                    title = "Text Color",
+                    palette = palette,
+                    swatches = TEXT_COLOR_SWATCHES,
+                    activeHex = activeStyle.color,
+                    onPick = { hex ->
+                        onApplyPatch(StylePatch.setColor(hex))
+                        openSheet = null
+                    },
+                    onPickCustomHex = { hex ->
+                        onApplyPatch(StylePatch(color = hex))
+                        openSheet = null
+                    },
+                )
+            }
+
+            ToolbarMenu.HIGHLIGHT -> {
+                ColorPickerSheetBody(
+                    title = "Text Highlight",
+                    palette = palette,
+                    swatches = HIGHLIGHT_SWATCHES,
+                    activeHex = activeStyle.backgroundColor,
+                    onPick = { hex ->
+                        onApplyPatch(StylePatch.setBackgroundColor(hex))
+                        openSheet = null
+                    },
+                    onPickCustomHex = { hex ->
+                        onApplyPatch(StylePatch(backgroundColor = hex))
+                        openSheet = null
+                    },
+                )
+            }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SwatchGrid(
+private fun ColorPickerSheetBody(
+    title: String,
+    palette: FolioPalette,
+    swatches: List<Pair<String, String?>>,
+    activeHex: String?,
+    onPick: (String?) -> Unit,
+    onPickCustomHex: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        SwatchFlowGrid(
+            palette = palette,
+            swatches = swatches,
+            activeHex = activeHex,
+            onPick = onPick,
+        )
+        HexApplyRow(palette = palette, onApply = onPickCustomHex)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SwatchFlowGrid(
     palette: FolioPalette,
     swatches: List<Pair<String, String?>>,
     activeHex: String?,
     onPick: (String?) -> Unit,
 ) {
-    Column(
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        swatches.chunked(6).forEach { rowItems ->
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                rowItems.forEach { (label, hex) ->
-                    val color = parseHexColor(hex) ?: palette.textPrimary
-                    val active = activeHex == hex
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(color)
-                            .border(
-                                width = if (active) 2.dp else 1.dp,
-                                color = if (active) palette.accentPrimary else palette.borderHairline,
-                                shape = RoundedCornerShape(6.dp),
-                            )
-                            .clickable { onPick(hex) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (hex == null) {
-                            Text(
-                                text = "×",
-                                color = Color.White.copy(alpha = 0.85f),
-                                fontSize = 13.sp,
-                            )
-                        }
-                    }
+        swatches.forEach { (label, hex) ->
+            val color = parseHexColor(hex) ?: palette.bgCard
+            val active = activeHex == hex
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(color)
+                    .border(
+                        width = if (active) 3.dp else 1.dp,
+                        color = if (active) palette.accentPrimary else palette.borderSubtle,
+                        shape = CircleShape,
+                    )
+                    .clickable { onPick(hex) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (hex == null) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = label,
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                } else if (active) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = label,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }
@@ -439,17 +543,16 @@ private fun HexApplyRow(
 ) {
     var hexText by remember { mutableStateOf("") }
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         OutlinedTextField(
             value = hexText,
             onValueChange = { hexText = it },
             singleLine = true,
-            label = { Text("#RRGGBB") },
+            label = { Text("Custom #RRGGBB") },
+            shape = FolioShapes.SmallShape,
             modifier = Modifier.weight(1f),
         )
         Button(
@@ -462,34 +565,68 @@ private fun HexApplyRow(
                 }
             },
         ) {
-            Text("Apply", fontSize = 11.sp)
+            Text("Apply")
         }
     }
 }
 
 @Composable
-private fun ToolbarChip(
+private fun PillChip(
     palette: FolioPalette,
     label: String,
     active: Boolean,
     onClick: () -> Unit,
-    extraStyle: TextStyle = TextStyle.Default,
 ) {
-    Text(
-        text = label,
-        style = TextStyle(
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (active) palette.accentSoft else palette.bgCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) palette.accentPrimary else palette.borderHairline,
+        ),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
             color = if (active) palette.accentPrimary else palette.textPrimary,
-            fontSize = 12.sp,
-        ).merge(extraStyle),
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) palette.bgTabActive else palette.bgCanvas)
-            .border(
-                1.dp,
-                if (active) palette.accentPrimary else palette.borderHairline,
-                RoundedCornerShape(6.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .widthIn(max = 120.dp)
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+        )
+    }
+}
+
+@Composable
+private fun PillIconChip(
+    palette: FolioPalette,
+    icon: ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (active) palette.accentSoft else palette.bgCard,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) palette.accentPrimary else palette.borderHairline,
+        ),
+    ) {
+        Box(
+            modifier = Modifier.size(34.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (active) palette.accentPrimary else palette.textPrimary,
+                modifier = Modifier.size(18.dp),
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 6.dp),
-    )
+        }
+    }
 }

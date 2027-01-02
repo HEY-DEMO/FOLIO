@@ -2,8 +2,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, prelude::*, px, rgb, rgba,
+    AnimationExt, AnyElement, App, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, SpringAnimation, StatefulInteractiveElement, Styled, Window, div, prelude::*, px,
+    rgb, rgba,
 };
 
 use crate::app::export::ExportFormat;
@@ -17,7 +18,9 @@ use crate::core::markdown::split_folio_meta;
 use crate::core::note::Note;
 use crate::storage::config_store::{DEFAULT_FAVORITE_CATEGORY, FavoriteCategory};
 
+use super::icons::{FolioIcon, lucide_icon};
 use super::note_list_pane::note_color_hsla;
+use super::primitives::FolioSprings;
 
 pub const PROPERTIES_DRAWER_WIDTH: f32 = 286.0;
 
@@ -107,10 +110,13 @@ pub type DrawerKeyCb = Box<dyn Fn(&KeyDownEvent, &mut Window, &mut App)>;
 pub type DrawerStringCb = Arc<dyn Fn(String, &mut Window, &mut App)>;
 pub type DrawerExportCb = Arc<dyn Fn(ExportFormat, &mut Window, &mut App)>;
 
+pub fn can_show_note_lock_action(is_locked_on_disk: bool) -> bool {
+    !is_locked_on_disk
+}
+
 pub struct PropertiesDrawerActions {
     pub on_close: DrawerActionCb,
     pub on_toggle_favorite_category: DrawerCategoryCb,
-    pub on_toggle_raw_mode: DrawerActionCb,
     pub on_patch_metadata: DrawerMetadataPatchCb,
     pub on_focus_field: DrawerFieldFocusCb,
     pub on_commit_field: DrawerFieldFocusCb,
@@ -130,16 +136,16 @@ pub fn render_properties_drawer(
     note: Option<&Note>,
     metadata: &NoteMetadata,
     favorite_categories: &[FavoriteCategory],
-    raw_mode: bool,
     is_locked_on_disk: bool,
     is_temp_unlocked: bool,
     theme: &Theme,
     actions: PropertiesDrawerActions,
 ) -> AnyElement {
-    if !state.is_open {
-        return div().w(px(0.0)).overflow_hidden().into_any_element();
-    }
-
+    let target_w = if state.is_open {
+        PROPERTIES_DRAWER_WIDTH
+    } else {
+        0.0
+    };
     let hover = theme.bg_tab_hover;
     let title = note
         .map(|n| n.title.clone())
@@ -328,7 +334,7 @@ pub fn render_properties_drawer(
     let export_zip_cb = actions.on_export_note;
     let drawer_key_cb = actions.on_key_down;
 
-    div()
+    let drawer = div()
         .id("properties-drawer")
         .track_focus(&state.focus)
         .flex()
@@ -362,13 +368,11 @@ pub fn render_properties_drawer(
                         .items_center()
                         .justify_center()
                         .size(px(24.0))
-                        .rounded(px(5.0))
-                        .text_size(px(12.5))
-                        .text_color(theme.text_secondary)
+                        .rounded(px(6.0))
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .on_click(move |_, w, cx| (actions.on_close)(w, cx))
-                        .child("×"),
+                        .child(lucide_icon(FolioIcon::X, 14.0, theme.text_secondary)),
                 ),
         )
         .child(
@@ -657,35 +661,6 @@ pub fn render_properties_drawer(
         )
         .child(
             div()
-                .id("prop-raw-mode-btn")
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(8.0))
-                .bg(theme.bg_canvas)
-                .border_1()
-                .border_color(theme.border_hairline)
-                .text_size(px(12.0))
-                .text_color(theme.text_primary)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .on_click(move |_, w, cx| (actions.on_toggle_raw_mode)(w, cx))
-                .child("Markdown Source Mode")
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(if raw_mode {
-                            theme.accent_primary
-                        } else {
-                            theme.text_muted
-                        })
-                        .child(if raw_mode { "ON" } else { "OFF" }),
-                ),
-        )
-        .child(
-            div()
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
@@ -754,17 +729,18 @@ pub fn render_properties_drawer(
                         ),
                 ),
         )
-        .when(note_path.is_some() && !is_locked_on_disk, |el| {
+        .when(can_show_note_lock_action(is_locked_on_disk), |el| {
             el.child(
                 div()
                     .id("prop-lock-note-btn")
                     .flex()
                     .items_center()
                     .justify_center()
+                    .gap(px(6.0))
                     .px(px(10.0))
                     .py(px(7.0))
                     .rounded(px(8.0))
-                    .bg(theme.bg_canvas)
+                    .bg(theme.bg_card)
                     .border_1()
                     .border_color(theme.border_hairline)
                     .text_size(px(12.0))
@@ -772,7 +748,8 @@ pub fn render_properties_drawer(
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(move |_, w, cx| (lock_cb)(w, cx))
-                    .child("🔒 Encrypt & Lock Note"),
+                    .child(lucide_icon(FolioIcon::Lock, 13.0, theme.accent_primary))
+                    .child("Encrypt & Lock Note"),
             )
         })
         .when(note_path.is_some() && is_locked_on_disk && is_temp_unlocked, |el| {
@@ -782,10 +759,11 @@ pub fn render_properties_drawer(
                     .flex()
                     .items_center()
                     .justify_center()
+                    .gap(px(6.0))
                     .px(px(10.0))
                     .py(px(7.0))
                     .rounded(px(8.0))
-                    .bg(theme.bg_canvas)
+                    .bg(theme.bg_card)
                     .border_1()
                     .border_color(theme.accent_primary)
                     .text_size(px(12.0))
@@ -793,7 +771,8 @@ pub fn render_properties_drawer(
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover))
                     .on_click(move |_, w, cx| (relock_cb)(w, cx))
-                    .child("🔒 Lock Note View Again"),
+                    .child(lucide_icon(FolioIcon::Lock, 13.0, theme.accent_primary))
+                    .child("Lock Note View Again"),
             )
         })
         .when(note_path.is_some(), |el| {
@@ -818,7 +797,19 @@ pub fn render_properties_drawer(
             )
         })
         .child(links_section)
-        .child(history_section)
+        .child(history_section);
+
+    div()
+        .id("properties-spring-box")
+        .flex_shrink_0()
+        .h_full()
+        .overflow_hidden()
+        .child(drawer)
+        .with_spring(
+            "properties-spring",
+            SpringAnimation::new(FolioSprings::PROPERTIES).to(target_w),
+            |el, width| el.w(px(width.max(0.0))),
+        )
         .into_any_element()
 }
 
@@ -1215,3 +1206,15 @@ fn drawer_input_row(
                 .child(btn_label),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn properties_drawer_exposes_lock_action_for_any_unlocked_note_or_journal() {
+        assert!(can_show_note_lock_action(false));
+        assert!(!can_show_note_lock_action(true));
+    }
+}
+

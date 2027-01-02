@@ -21,7 +21,7 @@ A layout region inside a Window that renders a view onto a Note (such as the raw
 _Avoid_: Panel, Split
 
 **Window**:
-A top-level application shell (desktop window or mobile screen) hosting Tabs, Panes, and optional layout slots such as a status bar or sidebar.
+A top-level application shell (a frameless multi-pane workspace on desktop or an edge-to-edge single-task shell on mobile) hosting `Pane`s, navigation controls, and `Note` slots.
 _Avoid_: Frame, Shell
 
 **SyncFolder**:
@@ -53,7 +53,7 @@ An image file stored under `assets/` and anchored inside a `Note` or daily `Jour
 _Avoid_: Attachment, Sticker, MediaObject
 
 **FormatToolbar**:
-The formatting bar above an editor `Pane` for selecting font family, size, font style (`Bold`/`Italic`/`Underline`), text color, background highlight, image insertion, defaults, and raw-source view.
+The single formatting control bar paired with an editor `Pane` for choosing inline font family, font size, font style (`Bold`/`Italic`/`Underline`), text color, background highlight, `Memory` insertion, formatting reset, and Markdown source toggle; docks above the editor on desktop and floats near the keyboard on mobile.
 _Avoid_: Ribbon, RichBar, StyleMenu
 
 **ActiveTypingStyle**:
@@ -61,11 +61,11 @@ The active typography, color, and highlight configuration applied on the go to n
 _Avoid_: PendingStyle, BrushState, TypingFormat
 
 **NoteListPane**:
-The middle list `Pane` (between `Sidebar` and the editor) showing filter/sort controls, optional `ActivityHeatmap`, and summary cards for matching `Note`s or `Journal` entries.
+The middle list `Pane` (between `Sidebar` and the editor) owning feed filtering (`All`/`Journals`/`Favorites`/`Archive`), sort order, search, optional `ActivityHeatmap`, and summary cards for matching `Note`s or `Journal` entries.
 _Avoid_: MiddleBar, FeedList, IndexPanel
 
 **PropertiesDrawer**:
-The contextual inspector panel for the active `Note` or `Journal` displaying metadata and actions (`Tag`s, `ColorLabel`, pin, `Archive`, `Reminder`, `Backlink`s, `NoteHistory`, lock state, export, and `Trash`).
+The contextual per-item inspector panel for the active `Note` or `Journal` displaying metadata and actions (`Tag`s, `ColorLabel`, pin, `Archive`, `Reminder`, `FavoriteCategory` membership, `Backlink`s, `NoteHistory`, `LockedNote` encryption, export, and `Trash`).
 _Avoid_: InfoSheet, MetaModal
 
 **Tag**:
@@ -118,4 +118,32 @@ _Avoid_: SentimentDashboard, EmotionReport
 
 **SyncBackend**:
 An interchangeable remote storage adapter (currently backed by a private GitHub repository) responsible for synchronizing `Note`s, `Journal`s, `Memory` assets, `Trash`, and `NoteHistory`.
-_Avoid_: CloudDriver, SyncService
+_Avoid_: SyncProvider, CloudStore
+
+**CommandPalette**:
+A keyboard-triggered quick launcher on desktop for opening any `Note`, jumping to a `Journal` date, filtering by `Tag`, or invoking `Window` commands.
+_Avoid_: QuickOpen, Spotlight, ActionSearch
+
+**ZenMode**:
+A distraction-free writing layout that collapses `Sidebar`, `NoteListPane`, `PropertiesDrawer`, and secondary chrome around a centered reading column.
+_Avoid_: FocusMode, MinimalMode
+
+**PrimaryDestination**:
+A top-level mobile navigation section (`Journals`, `Notes`, `Memories`, `Insights`) hosting adaptive bottom navigation and tablet navigation rails without desktop-style tab strips.
+_Avoid_: BottomTab, RootScreen
+
+**Settings**:
+The categorized workspace preferences hub (accessible via a Gear icon) centralizing Appearance, Journal & Reminders, Security (`AppLock`), Sync & Backup, and Updates (desktop: Updates & Startup) controls in one location.
+_Avoid_: PreferencesDialog, ConfigPopup, DefaultsMenu
+
+**AppUpdate**:
+A newer published FOLIO release from the public GitHub Releases page, selected by platform asset name and verified against the release `SHA256SUMS.txt` before installation.
+_Avoid_: Patch, Upgrade, NewBuild
+
+**UpdateCheck**:
+The startup and manual check that compares the running version with the latest published release and reports up-to-date, downloading, ready-to-install, or error status.
+_Avoid_: VersionProbe, AutoUpdaterPoll
+
+**StartupLaunch**:
+The opt-in Windows setting that registers FOLIO in the current user's startup `Run` key so the app opens when the user signs in. FOLIO asks once on first desktop launch and remembers the answer.
+_Avoid_: AutoStart, BootLaunch, LoginItem

@@ -29,7 +29,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.folio.notes.ui.theme.FolioPalette
+import app.folio.notes.ui.theme.FolioShapes
 import uniffi.folio_ffi.FolioDiffHunk
 import uniffi.folio_ffi.FolioDiffLineKind
 import uniffi.folio_ffi.FolioFavoriteCategory
@@ -59,6 +59,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+fun canShowNoteLockAction(isLockedOnDisk: Boolean): Boolean = !isLockedOnDisk
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun NotePropertiesSheet(
@@ -69,7 +71,6 @@ fun NotePropertiesSheet(
     metadata: FolioNoteMetadata,
     activeCategories: List<String>,
     allCategories: List<FolioFavoriteCategory>,
-    rawMode: Boolean,
     canMoveToTrash: Boolean,
     isLockedOnDisk: Boolean = false,
     isTempUnlocked: Boolean = false,
@@ -79,7 +80,6 @@ fun NotePropertiesSheet(
     diffHunks: List<FolioDiffHunk>,
     onPatchMetadata: (FolioNoteMetadataPatch) -> Unit,
     onToggleFavoriteCategory: (String) -> Unit,
-    onToggleRawMode: () -> Unit,
     onMoveToTrash: () -> Unit,
     onOpenLinkedPath: (String) -> Unit,
     onSelectRevision: (String) -> Unit,
@@ -99,7 +99,8 @@ fun NotePropertiesSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = palette.bgChrome,
+        shape = FolioShapes.SheetShape,
+        containerColor = palette.bgElevated,
         contentColor = palette.textPrimary,
     ) {
         Column(
@@ -119,9 +120,9 @@ fun NotePropertiesSheet(
 
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = palette.bgCanvas,
-                border = BorderStroke(1.dp, palette.borderHairline),
+                shape = FolioShapes.CardShape,
+                color = palette.bgCard,
+                border = BorderStroke(1.dp, palette.borderSubtle),
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
@@ -381,21 +382,6 @@ fun NotePropertiesSheet(
 
             HorizontalDivider(color = palette.borderHairline)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column {
-                    Text("Markdown Source Mode", color = palette.textPrimary, style = MaterialTheme.typography.bodyMedium)
-                    Text("View & edit raw Markdown syntax", color = palette.textMuted, style = MaterialTheme.typography.labelSmall)
-                }
-                Switch(
-                    checked = rawMode,
-                    onCheckedChange = { onToggleRawMode() },
-                )
-            }
-
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Export Note", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
                 Row(
@@ -427,7 +413,7 @@ fun NotePropertiesSheet(
                 }
             }
 
-            if (canMoveToTrash && !isLockedOnDisk) {
+            if (canShowNoteLockAction(isLockedOnDisk)) {
                 Surface(
                     onClick = onRequestLockNote,
                     modifier = Modifier.fillMaxWidth(),
@@ -443,7 +429,7 @@ fun NotePropertiesSheet(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
-            } else if (canMoveToTrash && isLockedOnDisk && isTempUnlocked) {
+            } else if (isLockedOnDisk && isTempUnlocked) {
                 Surface(
                     onClick = onRelockTempNote,
                     modifier = Modifier.fillMaxWidth(),

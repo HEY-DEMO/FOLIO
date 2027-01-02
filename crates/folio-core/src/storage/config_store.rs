@@ -8,6 +8,10 @@ pub const DEFAULT_SYNC_REPO_NAME: &str = "folio-notes";
 pub const DEFAULT_SYNC_DEBOUNCE_SECS: u64 = 45;
 pub const DEFAULT_FAVORITE_CATEGORY: &str = "Default";
 
+fn default_check_updates_on_startup() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FavoriteCategory {
     pub name: String,
@@ -109,6 +113,12 @@ pub struct StoredConfig {
     pub daily_reminder: DailyJournalReminderConfig,
     pub app_lock: AppLockConfig,
     pub sync: SyncConfig,
+    #[serde(default = "default_check_updates_on_startup")]
+    pub check_updates_on_startup: bool,
+    #[serde(default)]
+    pub startup_prompt_answered: bool,
+    #[serde(default)]
+    pub launch_on_startup: bool,
 }
 
 impl Default for StoredConfig {
@@ -134,6 +144,9 @@ impl Default for StoredConfig {
             daily_reminder: DailyJournalReminderConfig::default(),
             app_lock: AppLockConfig::default(),
             sync: SyncConfig::default(),
+            check_updates_on_startup: true,
+            startup_prompt_answered: false,
+            launch_on_startup: false,
         }
     }
 }
@@ -279,5 +292,24 @@ mod tests {
         save_config_at(&path, &updated).unwrap();
         let reloaded = load_config_at(&path).unwrap();
         assert_eq!(reloaded, updated);
+    }
+
+    #[test]
+    fn update_preferences_default_on_and_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let legacy = load_config_at(&path).unwrap();
+        assert!(legacy.check_updates_on_startup);
+        assert!(!legacy.startup_prompt_answered);
+        assert!(!legacy.launch_on_startup);
+
+        let updated = StoredConfig {
+            check_updates_on_startup: false,
+            startup_prompt_answered: true,
+            launch_on_startup: true,
+            ..legacy
+        };
+        save_config_at(&path, &updated).unwrap();
+        assert_eq!(load_config_at(&path).unwrap(), updated);
     }
 }

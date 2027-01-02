@@ -40,5 +40,8 @@ actions!(
         NavigateBack,
         NavigateForward,
         OpenJournals,
+        OpenCommandPalette,
+        OpenSettings,
+        ToggleZenMode,
     ]
 );

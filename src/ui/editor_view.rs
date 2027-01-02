@@ -36,6 +36,9 @@ use crate::storage::assets::{
     save_memory_image,
 };
 
+use super::icons::{FolioIcon, lucide_icon};
+use super::journal_view::EDITORIAL_MAX_WIDTH;
+
 pub type AssetSavedCallback = Arc<dyn Fn(PathBuf, &mut Window, &mut App)>;
 pub type WikiLinkCallback = Arc<dyn Fn(String, &mut Window, &mut App)>;
 
@@ -1345,7 +1348,8 @@ impl Render for EditorView {
         let code_blocks = extract_fenced_code_blocks(&raw_text);
         let tables = extract_markdown_tables(&raw_text);
         let ed = cx.entity();
-        let content_w = (f32::from(window.viewport_size().width) - 360.0).max(360.0);
+        let content_w = (f32::from(window.viewport_size().width) - 360.0)
+            .clamp(360.0, EDITORIAL_MAX_WIDTH);
         let line_h = config.editor_line_height.max(20.0);
         let full_regions = vec![LineRegion {
             x_start: 0.0,
@@ -1357,15 +1361,16 @@ impl Render for EditorView {
         let ed_resize_move = ed.clone();
         let ed_resize_drop = ed.clone();
         let end_byte = body_len;
-        let mut flow = div()
+        let flow_outer = div()
             .id("live-editor-flow")
             .flex_1()
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.flow_scroll)
-            .py(px(12.0))
+            .py(px(16.0))
             .flex()
             .flex_col()
+            .items_center()
             .on_drag_move::<DraggedMemory>(move |ev, _window, cx| {
                 let d_w = ev
                     .drag(cx)
@@ -1409,6 +1414,14 @@ impl Render for EditorView {
                 });
             });
 
+        let mut flow = div()
+            .id("editorial-column")
+            .w_full()
+            .max_w(px(EDITORIAL_MAX_WIDTH))
+            .mx_auto()
+            .flex()
+            .flex_col();
+
         flow = flow.child(memory_drop_bar(("drop-top", 0), 0, ed.clone(), &theme));
 
         let mut b_idx = 0usize;
@@ -1449,11 +1462,11 @@ impl Render for EditorView {
                                             .items_center()
                                             .justify_between()
                                             .px(px(10.0))
-                                            .py(px(3.0))
-                                            .rounded_t(px(6.0))
-                                            .bg(theme.bg_chrome)
+                                            .py(px(4.0))
+                                            .rounded_t(px(8.0))
+                                            .bg(theme.bg_code_block)
                                             .border_1()
-                                            .border_color(theme.border_hairline)
+                                            .border_color(theme.border_subtle)
                                             .child(
                                                 div()
                                                     .text_size(px(10.5))
@@ -1463,10 +1476,13 @@ impl Render for EditorView {
                                             .child(
                                                 div()
                                                     .id(("code-copy", row))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(4.0))
                                                     .px(px(7.0))
-                                                    .py(px(1.5))
-                                                    .rounded(px(4.0))
-                                                    .bg(theme.bg_canvas)
+                                                    .py(px(2.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(theme.bg_card)
                                                     .border_1()
                                                     .border_color(theme.border_hairline)
                                                     .text_size(px(10.5))
@@ -1478,6 +1494,7 @@ impl Render for EditorView {
                                                             ClipboardItem::new_string(code_payload.clone()),
                                                         );
                                                     })
+                                                    .child(lucide_icon(FolioIcon::Copy, 11.0, theme.accent_primary))
                                                     .child("Copy"),
                                             ),
                                     ),
@@ -1694,7 +1711,7 @@ impl Render for EditorView {
             &theme,
         ));
 
-        root.child(flow)
+        root.child(flow_outer.child(flow))
     }
 }
 
@@ -2070,7 +2087,10 @@ fn memory_image_card(
     div()
         .id(("memory-card", b_idx))
         .relative()
-        .rounded(px(8.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(theme.border_subtle)
+        .overflow_hidden()
         .max_w_full()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(|_, _, cx| cx.stop_propagation())
@@ -2139,7 +2159,7 @@ fn memory_image_card(
                         this.replace_whole_text(&updated, Some(cur), window, cx);
                     });
                 })
-                .child("×"),
+                .child(lucide_icon(FolioIcon::X, 12.0, theme.text_primary)),
         )
 }
 

@@ -93,8 +93,6 @@ pub struct SyncModalActions {
     pub on_connect_pat: ModalActionCallback,
     pub on_sync_now: ModalActionCallback,
     pub on_disconnect: ModalActionCallback,
-    pub on_close: ModalActionCallback,
-    pub on_key_down: ModalKeyCallback,
 }
 
 fn masked_token(token: &str) -> String {
@@ -181,30 +179,21 @@ fn editable_row(
         .into_any_element()
 }
 
-pub fn render_sync_modal(
+pub fn render_sync_settings_body(
     state: &SyncModalState,
     config: &SyncConfig,
     sync_status: &SyncStatus,
     theme: &Theme,
     actions: SyncModalActions,
-) -> AnyElement {
+) -> gpui::Stateful<gpui::Div> {
     let connected_user = config.github_username.clone();
     let hover = theme.bg_tab_hover;
 
     let mut card = div()
-        .id("sync-modal-card")
-        .track_focus(&state.focus_handle)
-        .w(px(460.0))
-        .p(px(20.0))
-        .rounded(px(10.0))
-        .bg(theme.bg_chrome)
-        .border_1()
-        .border_color(theme.border_hairline)
-        .shadow_lg()
+        .id("sync-settings-body")
         .flex()
         .flex_col()
         .gap(px(12.0))
-        .on_key_down(move |ev, window, cx| (actions.on_key_down)(ev, window, cx))
         .child(
             div()
                 .flex()
@@ -212,7 +201,8 @@ pub fn render_sync_modal(
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(15.5))
+                        .text_size(px(13.5))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(theme.text_primary)
                         .child("GitHub Note Sync"),
                 )
@@ -275,16 +265,6 @@ pub fn render_sync_modal(
                     theme.status_error,
                     theme.border_hairline,
                     move |w, cx| (actions.on_disconnect)(w, cx),
-                ))
-                .child(modal_button(
-                    "sync-close-btn",
-                    "Close",
-                    false,
-                    theme.bg_tab_active,
-                    hover,
-                    theme.text_secondary,
-                    theme.border_hairline,
-                    move |w, cx| (actions.on_close)(w, cx),
                 ))
                 .child(modal_button(
                     "sync-now-btn",
@@ -456,16 +436,6 @@ pub fn render_sync_modal(
                 .gap(px(8.0))
                 .pt(px(6.0))
                 .child(modal_button(
-                    "sync-cancel-btn",
-                    "Cancel",
-                    false,
-                    theme.bg_tab_active,
-                    hover,
-                    theme.text_secondary,
-                    theme.border_hairline,
-                    move |w, cx| (actions.on_close)(w, cx),
-                ))
-                .child(modal_button(
                     "sync-find-repos-btn",
                     if state.busy { "Checking…" } else { "Find Repos" },
                     false,
@@ -492,17 +462,7 @@ pub fn render_sync_modal(
         );
     }
 
-    div()
-        .id("sync-modal-backdrop")
-        .absolute()
-        .inset_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(theme.bg_modal_backdrop)
-        .on_click(|_, _, cx| cx.stop_propagation())
-        .child(card)
-        .into_any_element()
+    card
 }
 
 fn info_row(label: &str, value: String, theme: &Theme) -> impl IntoElement {

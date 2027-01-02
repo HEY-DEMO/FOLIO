@@ -385,21 +385,19 @@ pub fn render_app_lock_overlay(
 }
 
 pub struct AppLockSettingsActions {
-    pub on_close: SecurityActionCb,
     pub on_save_pin: SecurityActionCb,
     pub on_toggle_enabled: SecurityBoolCb,
     pub on_set_idle_minutes: SecurityU32Cb,
     pub on_lock_now: SecurityActionCb,
     pub on_clear_pin: SecurityActionCb,
-    pub on_key_down: SecurityKeyCb,
 }
 
-pub fn render_app_lock_settings_modal(
+pub fn render_app_lock_settings_body(
     state: &AppLockSettingsModalState,
     cfg: &AppLockConfig,
     theme: &Theme,
     actions: AppLockSettingsActions,
-) -> AnyElement {
+) -> gpui::Div {
     let hover = theme.bg_tab_hover;
     let has_pin = cfg.pin_hash_b64.is_some();
     let next_enabled = !cfg.enabled;
@@ -452,216 +450,172 @@ pub fn render_app_lock_settings_modal(
     let on_save = actions.on_save_pin;
     let on_lock_now = actions.on_lock_now;
     let on_clear = actions.on_clear_pin;
-    let on_close = actions.on_close;
 
     div()
-        .id("applock-settings-backdrop")
-        .absolute()
-        .inset_0()
         .flex()
-        .items_center()
-        .justify_center()
-        .bg(gpui::rgba(0x00000088))
-        .track_focus(&state.focus)
-        .on_key_down(move |ev, w, cx| {
-            cx.stop_propagation();
-            (actions.on_key_down)(ev, w, cx);
-        })
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .flex_col()
+        .gap(px(12.0))
         .child(
             div()
-                .w(px(390.0))
-                .p(px(20.0))
-                .rounded(px(12.0))
-                .bg(theme.bg_chrome)
-                .border_1()
-                .border_color(theme.border_hairline)
-                .shadow_lg()
+                .text_size(px(13.5))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.text_primary)
+                .child("App Lock Security"),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(theme.text_secondary)
+                .child("Protect the local app with a salted PIN (PBKDF2-HMAC-SHA256) and automatic idle timeout."),
+        )
+        .when(has_pin, |el| {
+            el.child(
+                div()
+                    .id("applock-enable-toggle")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(theme.bg_canvas)
+                    .border_1()
+                    .border_color(theme.border_hairline)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .on_click(move |_, w, cx| on_toggle(next_enabled, w, cx))
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_primary)
+                            .child("Require PIN on Launch & Idle"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(if cfg.enabled {
+                                theme.accent_primary
+                            } else {
+                                theme.text_muted
+                            })
+                            .child(if cfg.enabled { "ON" } else { "OFF" }),
+                    ),
+            )
+        })
+        .child(
+            div()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(14.5))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(theme.text_primary)
-                                .child("🔒 App Lock Security"),
-                        )
-                        .child(
-                            div()
-                                .id("applock-settings-close")
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(5.0))
-                                .text_size(px(13.0))
-                                .text_color(theme.text_secondary)
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover))
-                                .on_click(move |_, w, cx| on_close(w, cx))
-                                .child("×"),
-                        ),
-                )
+                .gap(px(5.0))
                 .child(
                     div()
                         .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(theme.text_secondary)
-                        .child("Protect the local app with a salted PIN (PBKDF2-HMAC-SHA256) and automatic idle timeout."),
+                        .child("Idle Auto-Lock Timeout"),
                 )
+                .child(idle_row),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(theme.text_secondary)
+                        .child(if has_pin { "Change PIN" } else { "Set App Lock PIN" }),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(theme.bg_canvas)
+                        .border_1()
+                        .border_color(theme.accent_primary)
+                        .text_size(px(12.5))
+                        .text_color(if state.pin_input.is_empty() {
+                            theme.text_muted
+                        } else {
+                            theme.text_primary
+                        })
+                        .child(masked),
+                ),
+        )
+        .when_some(state.error.clone(), |el, err| {
+            el.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(0xef4444))
+                    .child(err),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
                 .when(has_pin, |el| {
                     el.child(
                         div()
-                            .id("applock-enable-toggle")
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .bg(theme.bg_canvas)
-                            .border_1()
-                            .border_color(theme.border_hairline)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover))
-                            .on_click(move |_, w, cx| on_toggle(next_enabled, w, cx))
+                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_primary)
-                                    .child("Require PIN on Launch & Idle"),
+                                    .id("applock-lock-now-btn")
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.bg_canvas)
+                                    .border_1()
+                                    .border_color(theme.border_hairline)
+                                    .text_size(px(11.5))
+                                    .text_color(theme.accent_primary)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, w, cx| on_lock_now(w, cx))
+                                    .child("Lock Now"),
                             )
                             .child(
                                 div()
+                                    .id("applock-clear-pin-btn")
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(theme.bg_canvas)
+                                    .border_1()
+                                    .border_color(theme.border_hairline)
                                     .text_size(px(11.5))
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(if cfg.enabled {
-                                        theme.accent_primary
-                                    } else {
-                                        theme.text_muted
-                                    })
-                                    .child(if cfg.enabled { "ON" } else { "OFF" }),
+                                    .text_color(rgb(0xef4444))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover))
+                                    .on_click(move |_, w, cx| on_clear(w, cx))
+                                    .child("Remove PIN"),
                             ),
                     )
                 })
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child("Idle Auto-Lock Timeout"),
-                        )
-                        .child(idle_row),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child(if has_pin { "Change PIN" } else { "Set App Lock PIN" }),
-                        )
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(7.0))
-                                .bg(theme.bg_canvas)
-                                .border_1()
-                                .border_color(theme.accent_primary)
-                                .text_size(px(12.5))
-                                .text_color(if state.pin_input.is_empty() {
-                                    theme.text_muted
-                                } else {
-                                    theme.text_primary
-                                })
-                                .child(masked),
-                        ),
-                )
-                .when_some(state.error.clone(), |el, err| {
-                    el.child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(0xef4444))
-                            .child(err),
-                    )
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .when(has_pin, |el| {
-                            el.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .id("applock-lock-now-btn")
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(6.0))
-                                            .bg(theme.bg_canvas)
-                                            .border_1()
-                                            .border_color(theme.border_hairline)
-                                            .text_size(px(11.5))
-                                            .text_color(theme.accent_primary)
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(hover))
-                                            .on_click(move |_, w, cx| on_lock_now(w, cx))
-                                            .child("Lock Now"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("applock-clear-pin-btn")
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(6.0))
-                                            .bg(theme.bg_canvas)
-                                            .border_1()
-                                            .border_color(theme.border_hairline)
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(0xef4444))
-                                            .cursor_pointer()
-                                            .hover(move |s| s.bg(hover))
-                                            .on_click(move |_, w, cx| on_clear(w, cx))
-                                            .child("Remove PIN"),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id("applock-save-pin-btn")
-                                .ml_auto()
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(theme.accent_primary)
-                                .text_size(px(12.0))
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(0xffffff))
-                                .cursor_pointer()
-                                .on_click(move |_, w, cx| on_save(w, cx))
-                                .child("Save PIN"),
-                        ),
+                        .id("applock-save-pin-btn")
+                        .ml_auto()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(theme.accent_primary)
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(0xffffff))
+                        .cursor_pointer()
+                        .on_click(move |_, w, cx| on_save(w, cx))
+                        .child("Save PIN"),
                 ),
         )
-        .into_any_element()
 }
 
 pub struct NoteLockModalActions {

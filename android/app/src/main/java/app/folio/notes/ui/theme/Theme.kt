@@ -1,6 +1,10 @@
 package app.folio.notes.ui.theme
 
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -17,9 +21,43 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.folio_ffi.FolioHighlightSpan
+import uniffi.folio_ffi.FolioNoteColor
 import uniffi.folio_ffi.FolioTokenKind
+
+object FolioShapes {
+    val SmallRadius = 10.dp
+    val CardRadius = 16.dp
+    val FeedCardRadius = 20.dp
+    val LargeRadius = 24.dp
+    val SheetTopRadius = 28.dp
+
+    val SmallShape = RoundedCornerShape(SmallRadius)
+    val CardShape = RoundedCornerShape(CardRadius)
+    val FeedCardShape = RoundedCornerShape(FeedCardRadius)
+    val LargeShape = RoundedCornerShape(LargeRadius)
+    val SheetShape = RoundedCornerShape(topStart = SheetTopRadius, topEnd = SheetTopRadius)
+}
+
+object FolioMotion {
+    const val FastSpatialDamping = 0.6f
+    const val FastSpatialStiffness = 800f
+    const val DefaultSpatialDamping = 0.8f
+    const val DefaultSpatialStiffness = 380f
+    const val SlowSpatialDamping = 0.8f
+    const val SlowSpatialStiffness = 200f
+
+    fun <T> fastSpatial(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = FastSpatialDamping, stiffness = FastSpatialStiffness)
+
+    fun <T> defaultSpatial(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = DefaultSpatialDamping, stiffness = DefaultSpatialStiffness)
+
+    fun <T> slowSpatial(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = SlowSpatialDamping, stiffness = SlowSpatialStiffness)
+}
 
 @Immutable
 data class SyntaxPalette(
@@ -41,6 +79,10 @@ data class FolioPalette(
     val isDark: Boolean,
     val bgCanvas: Color,
     val bgChrome: Color,
+    val bgListPane: Color,
+    val bgCard: Color,
+    val bgCardSelected: Color,
+    val bgElevated: Color,
     val bgTabActive: Color,
     val bgTabHover: Color,
     val bgActiveLine: Color,
@@ -48,11 +90,18 @@ data class FolioPalette(
     val bgSelection: Color,
     val bgModalBackdrop: Color,
     val borderHairline: Color,
+    val borderSubtle: Color,
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
     val accentPrimary: Color,
+    val accentSoft: Color,
+    val accentOnPrimary: Color,
+    val statusSuccess: Color,
+    val statusWarning: Color,
     val statusError: Color,
+    val diffAddedBg: Color,
+    val diffRemovedBg: Color,
     val syntax: SyntaxPalette,
 ) {
     fun tokenColor(kind: FolioTokenKind): Color = when (kind) {
@@ -68,66 +117,119 @@ data class FolioPalette(
         FolioTokenKind.LINK_URL -> syntax.linkUrl
     }
 
+    fun moodTint(level: UByte): Color = when (level.toInt()) {
+        1 -> if (isDark) Color(0x26EF4444) else Color(0xFFFEE2E2)
+        2 -> if (isDark) Color(0x26F97316) else Color(0xFFFFEDD5)
+        3 -> if (isDark) Color(0x26EAB308) else Color(0xFFFEF3C7)
+        4 -> if (isDark) Color(0x2622C55E) else Color(0xFFDCFCE7)
+        5 -> if (isDark) Color(0x263B82F6) else Color(0xFFDBEAFE)
+        else -> accentSoft
+    }
+
+    fun labelAccent(color: FolioNoteColor): Color = when (color) {
+        FolioNoteColor.RED -> if (isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+        FolioNoteColor.ORANGE -> if (isDark) Color(0xFFFB923C) else Color(0xFFEA580C)
+        FolioNoteColor.YELLOW -> if (isDark) Color(0xFFFACC15) else Color(0xFFCA8A04)
+        FolioNoteColor.GREEN -> if (isDark) Color(0xFF4ADE80) else Color(0xFF16A34A)
+        FolioNoteColor.BLUE -> if (isDark) Color(0xFF60A5FA) else Color(0xFF2563EB)
+        FolioNoteColor.PURPLE -> if (isDark) Color(0xFFC084FC) else Color(0xFF9333EA)
+        FolioNoteColor.PINK -> if (isDark) Color(0xFFF472B6) else Color(0xFFDB2777)
+        FolioNoteColor.GRAY -> if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    }
+
+    fun labelSoftTint(color: FolioNoteColor): Color = when (color) {
+        FolioNoteColor.RED -> if (isDark) Color(0x22F87171) else Color(0xFFFEE2E2)
+        FolioNoteColor.ORANGE -> if (isDark) Color(0x22FB923C) else Color(0xFFFFEDD5)
+        FolioNoteColor.YELLOW -> if (isDark) Color(0x22FACC15) else Color(0xFFFEF9C3)
+        FolioNoteColor.GREEN -> if (isDark) Color(0x224ADE80) else Color(0xFFDCFCE7)
+        FolioNoteColor.BLUE -> if (isDark) Color(0x2260A5FA) else Color(0xFFDBEAFE)
+        FolioNoteColor.PURPLE -> if (isDark) Color(0x22C084FC) else Color(0xFFF3E8FF)
+        FolioNoteColor.PINK -> if (isDark) Color(0x22F472B6) else Color(0xFFFCE7F3)
+        FolioNoteColor.GRAY -> if (isDark) Color(0x2294A3B8) else Color(0xFFF1F5F9)
+    }
+
     companion object {
         fun dark(): FolioPalette = FolioPalette(
             isDark = true,
-            bgCanvas = Color(0xFF18181B),
-            bgChrome = Color(0xFF1F1F24),
-            bgTabActive = Color(0xFF27272E),
-            bgTabHover = Color(0xFF23232A),
-            bgActiveLine = Color(0xFF202027),
-            bgCodeBlock = Color(0xFF1D1E24),
-            bgSelection = Color(0x402563EB),
-            bgModalBackdrop = Color(0x9909090B),
-            borderHairline = Color(0xFF2B2B33),
-            textPrimary = Color(0xFFE4E4E7),
-            textSecondary = Color(0xFFA1A1AA),
-            textMuted = Color(0xFF52525B),
-            accentPrimary = Color(0xFF60A5FA),
+            bgCanvas = Color(0xFF131418),
+            bgChrome = Color(0xFF191B20),
+            bgListPane = Color(0xFF16171C),
+            bgCard = Color(0xFF1D1F26),
+            bgCardSelected = Color(0xFF252834),
+            bgElevated = Color(0xFF22252E),
+            bgTabActive = Color(0xFF252834),
+            bgTabHover = Color(0xFF232630),
+            bgActiveLine = Color(0xFF1B1D24),
+            bgCodeBlock = Color(0xFF181A21),
+            bgSelection = Color(0x4D3B82F6),
+            bgModalBackdrop = Color(0xA8090A0E),
+            borderHairline = Color(0xFF292C36),
+            borderSubtle = Color(0xFF22252E),
+            textPrimary = Color(0xFFECEEF4),
+            textSecondary = Color(0xFF9CA2B2),
+            textMuted = Color(0xFF636978),
+            accentPrimary = Color(0xFF5B9DF9),
+            accentSoft = Color(0x245B9DF9),
+            accentOnPrimary = Color(0xFF0B1324),
+            statusSuccess = Color(0xFF34D399),
+            statusWarning = Color(0xFFFBBF24),
             statusError = Color(0xFFF87171),
+            diffAddedBg = Color(0x2610B981),
+            diffRemovedBg = Color(0x26EF4444),
             syntax = SyntaxPalette(
-                plain = Color(0xFFE4E4E7),
-                punctuation = Color(0xFF52525B),
+                plain = Color(0xFFECEEF4),
+                punctuation = Color(0xFF5E6474),
                 heading = Color(0xFFC4B5FD),
                 emphasis = Color(0xFFFCD34D),
                 inlineCodeFg = Color(0xFF5EEAD4),
-                inlineCodeBg = Color(0xFF232931),
+                inlineCodeBg = Color(0xFF202731),
                 codeBlock = Color(0xFFD4D4D8),
                 blockquote = Color(0xFF94A3B8),
-                listMarker = Color(0xFF60A5FA),
+                listMarker = Color(0xFF5B9DF9),
                 linkLabel = Color(0xFF60A5FA),
-                linkUrl = Color(0xFF71717A),
+                linkUrl = Color(0xFF727888),
             ),
         )
 
         fun light(): FolioPalette = FolioPalette(
             isDark = false,
-            bgCanvas = Color(0xFFFAFAFA),
-            bgChrome = Color(0xFFF1F2F4),
+            bgCanvas = Color(0xFFFAF9F6),
+            bgChrome = Color(0xFFF2F1ED),
+            bgListPane = Color(0xFFF6F5F1),
+            bgCard = Color(0xFFFFFFFF),
+            bgCardSelected = Color(0xFFFFFFFF),
+            bgElevated = Color(0xFFFFFFFF),
             bgTabActive = Color(0xFFFFFFFF),
-            bgTabHover = Color(0xFFE9EAEE),
-            bgActiveLine = Color(0xFFF0F4F8),
-            bgCodeBlock = Color(0xFFF2F4F7),
-            bgSelection = Color(0x302563EB),
-            bgModalBackdrop = Color(0x6618181B),
-            borderHairline = Color(0xFFE4E4E7),
-            textPrimary = Color(0xFF18181B),
-            textSecondary = Color(0xFF52525B),
-            textMuted = Color(0xFFA1A1AA),
+            bgTabHover = Color(0xFFEAE8E2),
+            bgActiveLine = Color(0xFFF2F4F8),
+            bgCodeBlock = Color(0xFFF1EFEA),
+            bgSelection = Color(0x332563EB),
+            bgModalBackdrop = Color(0x6614151A),
+            borderHairline = Color(0xFFE5E3DC),
+            borderSubtle = Color(0xFFEEECE6),
+            textPrimary = Color(0xFF18191D),
+            textSecondary = Color(0xFF5B606E),
+            textMuted = Color(0xFF9297A4),
             accentPrimary = Color(0xFF2563EB),
+            accentSoft = Color(0x1A2563EB),
+            accentOnPrimary = Color(0xFFFFFFFF),
+            statusSuccess = Color(0xFF059669),
+            statusWarning = Color(0xFFD97706),
             statusError = Color(0xFFDC2626),
+            diffAddedBg = Color(0x1F059669),
+            diffRemovedBg = Color(0x1FDC2626),
             syntax = SyntaxPalette(
-                plain = Color(0xFF18181B),
-                punctuation = Color(0xFFA1A1AA),
+                plain = Color(0xFF18191D),
+                punctuation = Color(0xFF9AA0AE),
                 heading = Color(0xFF6D28D9),
                 emphasis = Color(0xFFB45309),
                 inlineCodeFg = Color(0xFF0F766E),
-                inlineCodeBg = Color(0xFFE6F4F1),
+                inlineCodeBg = Color(0xFFE6F3F0),
                 codeBlock = Color(0xFF27272A),
                 blockquote = Color(0xFF475569),
                 listMarker = Color(0xFF2563EB),
                 linkLabel = Color(0xFF2563EB),
-                linkUrl = Color(0xFF71717A),
+                linkUrl = Color(0xFF787E8C),
             ),
         )
     }
@@ -190,14 +292,19 @@ class MarkdownVisualTransformation(
 }
 
 private val FolioTypography = Typography(
+    headlineMedium = TextStyle(
+        fontSize = 24.sp,
+        lineHeight = 30.sp,
+        fontWeight = FontWeight.Bold,
+    ),
     headlineSmall = TextStyle(
         fontSize = 22.sp,
         lineHeight = 28.sp,
         fontWeight = FontWeight.Bold,
     ),
     titleMedium = TextStyle(
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
+        fontSize = 18.sp,
+        lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
     ),
     titleSmall = TextStyle(
@@ -207,7 +314,7 @@ private val FolioTypography = Typography(
     ),
     bodyLarge = TextStyle(
         fontSize = 15.sp,
-        lineHeight = 22.sp,
+        lineHeight = 23.sp,
         fontWeight = FontWeight.Normal,
     ),
     bodyMedium = TextStyle(
@@ -232,6 +339,14 @@ private val FolioTypography = Typography(
     ),
 )
 
+private val FolioM3Shapes = Shapes(
+    extraSmall = RoundedCornerShape(6.dp),
+    small = FolioShapes.SmallShape,
+    medium = FolioShapes.CardShape,
+    large = FolioShapes.LargeShape,
+    extraLarge = RoundedCornerShape(FolioShapes.SheetTopRadius),
+)
+
 @Composable
 fun FolioMaterialTheme(
     palette: FolioPalette,
@@ -240,52 +355,52 @@ fun FolioMaterialTheme(
     val colorScheme = if (palette.isDark) {
         darkColorScheme(
             primary = palette.accentPrimary,
-            onPrimary = Color(0xFF0A111F),
-            primaryContainer = palette.accentPrimary.copy(alpha = 0.16f),
+            onPrimary = palette.accentOnPrimary,
+            primaryContainer = palette.accentSoft,
             onPrimaryContainer = palette.accentPrimary,
             secondary = palette.textSecondary,
             onSecondary = palette.bgCanvas,
-            secondaryContainer = palette.bgTabActive,
+            secondaryContainer = palette.bgCardSelected,
             onSecondaryContainer = palette.textPrimary,
             background = palette.bgCanvas,
             onBackground = palette.textPrimary,
             surface = palette.bgCanvas,
             onSurface = palette.textPrimary,
-            surfaceVariant = palette.bgChrome,
+            surfaceVariant = palette.bgCard,
             onSurfaceVariant = palette.textSecondary,
             surfaceContainerLowest = palette.bgCanvas,
-            surfaceContainerLow = palette.bgChrome,
+            surfaceContainerLow = palette.bgListPane,
             surfaceContainer = palette.bgChrome,
-            surfaceContainerHigh = palette.bgTabActive,
-            surfaceContainerHighest = palette.bgTabHover,
+            surfaceContainerHigh = palette.bgCard,
+            surfaceContainerHighest = palette.bgElevated,
             outline = palette.borderHairline,
-            outlineVariant = palette.borderHairline,
+            outlineVariant = palette.borderSubtle,
             error = palette.statusError,
             onError = Color.White,
         )
     } else {
         lightColorScheme(
             primary = palette.accentPrimary,
-            onPrimary = Color.White,
-            primaryContainer = palette.accentPrimary.copy(alpha = 0.12f),
+            onPrimary = palette.accentOnPrimary,
+            primaryContainer = palette.accentSoft,
             onPrimaryContainer = palette.accentPrimary,
             secondary = palette.textSecondary,
             onSecondary = Color.White,
-            secondaryContainer = palette.bgTabActive,
+            secondaryContainer = palette.bgCardSelected,
             onSecondaryContainer = palette.textPrimary,
             background = palette.bgCanvas,
             onBackground = palette.textPrimary,
             surface = palette.bgCanvas,
             onSurface = palette.textPrimary,
-            surfaceVariant = palette.bgChrome,
+            surfaceVariant = palette.bgCard,
             onSurfaceVariant = palette.textSecondary,
             surfaceContainerLowest = palette.bgCanvas,
-            surfaceContainerLow = palette.bgChrome,
+            surfaceContainerLow = palette.bgListPane,
             surfaceContainer = palette.bgChrome,
-            surfaceContainerHigh = palette.bgTabActive,
-            surfaceContainerHighest = palette.bgTabHover,
+            surfaceContainerHigh = palette.bgCard,
+            surfaceContainerHighest = palette.bgElevated,
             outline = palette.borderHairline,
-            outlineVariant = palette.borderHairline,
+            outlineVariant = palette.borderSubtle,
             error = palette.statusError,
             onError = Color.White,
         )
@@ -294,6 +409,7 @@ fun FolioMaterialTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = FolioTypography,
+        shapes = FolioM3Shapes,
         content = content,
     )
 }

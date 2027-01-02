@@ -10,8 +10,10 @@ pub use folio_core::reminders;
 pub use folio_core::security;
 pub use folio_core::sidebar;
 pub use folio_core::trash;
+pub use folio_core::updates;
 
 pub mod actions;
+pub mod updater;
 pub mod config;
 pub mod keymap;
 pub mod sync;
