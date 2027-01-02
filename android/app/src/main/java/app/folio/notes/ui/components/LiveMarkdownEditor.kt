@@ -75,6 +75,7 @@ import app.folio.notes.rich.MEMORY_MIN_HEIGHT
 import app.folio.notes.rich.MEMORY_MIN_WIDTH
 import app.folio.notes.rich.MemoryResizeHandle
 import app.folio.notes.rich.RichBlockView
+import app.folio.notes.rich.canSideBySideSquareWrap
 import app.folio.notes.rich.computeMemoryResize
 import app.folio.notes.rich.dragXPercent
 import app.folio.notes.rich.groupBlocksForWrap
@@ -115,7 +116,15 @@ fun LiveMarkdownEditor(
     enhancements: FolioLiveEnhancements = FolioLiveEnhancements(emptyList(), emptyList()),
     onToggleChecklist: (Int) -> Unit = {},
 ) {
-    val blockSpans = remember(blocks) { blocks.map { it.toBlockSpan() } }
+    val blockSpans = remember(blocks, enhancements) {
+        blocks.map { blk ->
+            val hasTableOrCode = !blk.isImage && (
+                enhancements.tables.any { it.startUtf16.toInt() in blk.startUtf16..blk.endUtf16 } ||
+                    enhancements.codeBlocks.any { it.startUtf16.toInt() in blk.startUtf16..blk.endUtf16 }
+                )
+            blk.toBlockSpan().copy(hasTableOrCode = hasTableOrCode)
+        }
+    }
     val groups = remember(blockSpans) { groupBlocksForWrap(blockSpans) }
 
     BoxWithConstraints(
@@ -200,12 +209,42 @@ fun LiveMarkdownEditor(
                         val imageBlock = blocks.getOrNull(group.imageIndex)
                         val textBlock = blocks.getOrNull(group.textIndex)
                         if (imageBlock != null && textBlock != null) {
-                            val maxSquareWidth = (containerWidth * 0.6f).coerceAtLeast(120.dp)
-                            val imageWidth = (imageBlock.width?.dp ?: (containerWidth * 0.45f))
+                            val innerWidth = (containerWidth - 32.dp).coerceAtLeast(120.dp)
+                            val maxSquareWidth = (innerWidth * 0.6f).coerceAtLeast(120.dp)
+                            val imageWidth = (imageBlock.width?.dp ?: (innerWidth * 0.45f))
                                 .coerceIn(120.dp, maxSquareWidth)
                             val freePx = with(LocalDensity.current) {
-                                (containerWidth - 32.dp - imageWidth).coerceAtLeast(0.dp).toPx()
+                                (innerWidth - imageWidth).coerceAtLeast(0.dp).toPx()
                             }
+                            if (!canSideBySideSquareWrap(innerWidth.value, imageWidth.value)) {
+                                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                    ImageBlockCard(
+                                        block = imageBlock,
+                                        palette = palette,
+                                        notePath = notePath,
+                                        widthDp = (imageBlock.width?.dp ?: 280.dp).coerceIn(120.dp, innerWidth),
+                                        maxWidthDp = innerWidth,
+                                        freeWidthPx = freePx,
+                                        resolveAssetPath = resolveAssetPath,
+                                        onClick = { onImageClick(imageBlock) },
+                                        onDragXCommit = { xPct -> onImageDragX(imageBlock, xPct) },
+                                        onResizeCommit = { nextW, nextH -> onImageResize(imageBlock, nextW, nextH) },
+                                        onRemove = { onImageRemove(imageBlock) },
+                                    )
+                                }
+                                LiveTextBlock(
+                                    block = textBlock,
+                                    palette = palette,
+                                    rawText = rawText,
+                                    liveCursor = liveCursor,
+                                    defaultFontSize = defaultFontSize,
+                                    defaultFontFamily = defaultFontFamily,
+                                    placeholder = "",
+                                    enhancements = enhancements,
+                                    onToggleChecklist = onToggleChecklist,
+                                    onValueChange = { onBlockValueChange(textBlock, it) },
+                                )
+                            } else {
                             val imageOnLeft = imageBlock.xPercent < 50
                             Row(
                                 modifier = Modifier
@@ -272,6 +311,7 @@ fun LiveMarkdownEditor(
                                         onRemove = { onImageRemove(imageBlock) },
                                     )
                                 }
+                            }
                             }
                         }
                     }

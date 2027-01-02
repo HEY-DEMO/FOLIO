@@ -46,7 +46,15 @@ data class BlockSpan(
     val startUtf16: Int,
     val endUtf16: Int,
     val wrapSquare: Boolean = false,
+    val hasTableOrCode: Boolean = false,
 )
+
+fun canSideBySideSquareWrap(
+    innerWidthDp: Float,
+    imageWidthDp: Float,
+    minSideTextDp: Float = 120f,
+    gutterDp: Float = 10f,
+): Boolean = (innerWidthDp - imageWidthDp - gutterDp) >= minSideTextDp
 
 sealed interface BlockGroup {
     data class Single(val index: Int) : BlockGroup
@@ -54,7 +62,8 @@ sealed interface BlockGroup {
 }
 
 /**
- * Pairs a Square-wrapped image block with the text block that immediately follows it.
+ * Pairs a Square-wrapped image block with the text block that immediately follows it,
+ * unless the text block contains a table/code card that needs full width.
  */
 fun groupBlocksForWrap(blocks: List<BlockSpan>): List<BlockGroup> {
     val groups = mutableListOf<BlockGroup>()
@@ -62,7 +71,7 @@ fun groupBlocksForWrap(blocks: List<BlockSpan>): List<BlockGroup> {
     while (i < blocks.size) {
         val block = blocks[i]
         val next = blocks.getOrNull(i + 1)
-        if (block.isImage && block.wrapSquare && next != null && !next.isImage) {
+        if (block.isImage && block.wrapSquare && next != null && !next.isImage && !next.hasTableOrCode) {
             groups.add(BlockGroup.SquareWrap(imageIndex = i, textIndex = i + 1))
             i += 2
         } else {

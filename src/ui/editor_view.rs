@@ -21,8 +21,8 @@ use crate::app::journal::default_notes_folder;
 use crate::app::keymap::EDITOR_KEY_CONTEXT;
 use crate::app::theme::{Theme, parse_hex_hsla};
 use crate::core::markdown::{
-    ActiveTypingStyle, CalloutKind, DocBlock, ImageAlign, ImageResizeHandle, ImageWrap,
-    InlineStyle, InlineStylePatch, LineRegion, MEMORY_MAX_HEIGHT, MarkdownTableBlock,
+    ActiveTypingStyle, CalloutKind, DocBlock, FencedCodeBlock, ImageAlign, ImageResizeHandle,
+    ImageWrap, InlineStyle, InlineStylePatch, LineRegion, MEMORY_MAX_HEIGHT, MarkdownTableBlock,
     RichTextLine, StyledRun, TableAlign, TokenKind, VisualLine, apply_inline_style,
     apply_text_edit_preserving_meta, clear_inline_style, compute_memory_resize,
     extract_fenced_code_blocks, extract_markdown_tables, insert_image_at, live_backspace,
@@ -261,6 +261,7 @@ pub struct EditorView {
     resize_start: Option<Point<Pixels>>,
     resize_preview: Option<(Range<usize>, u32, Option<u32>)>,
     image_dims: HashMap<PathBuf, (u32, u32)>,
+    last_flow_width: Option<f32>,
     caret_blink: CaretBlinkState,
     blink_loop_active: bool,
     _focus_sub: Option<gpui::Subscription>,
@@ -297,6 +298,7 @@ impl EditorView {
             resize_start: None,
             resize_preview: None,
             image_dims: HashMap::new(),
+            last_flow_width: None,
             caret_blink: CaretBlinkState::new(Instant::now()),
             blink_loop_active: false,
             _focus_sub: None,
@@ -1631,8 +1633,10 @@ impl Render for EditorView {
         let code_blocks = extract_fenced_code_blocks(&raw_text);
         let tables = extract_markdown_tables(&raw_text);
         let ed = cx.entity();
-        let content_w = (f32::from(window.viewport_size().width) - 390.0)
-            .clamp(340.0, EDITORIAL_MAX_WIDTH - 100.0);
+        let content_w = effective_editor_content_width(
+            self.last_flow_width,
+            f32::from(window.viewport_size().width),
+        );
         let line_h = config.editor_line_height.max(20.0);
         let full_regions = vec![LineRegion {
             x_start: 0.0,
@@ -1644,6 +1648,7 @@ impl Render for EditorView {
         let ed_resize_move = ed.clone();
         let ed_resize_drop = ed.clone();
         let end_byte = body_len;
+        let col_w = content_w + 100.0;
         let flow_outer = div()
             .id("live-editor-flow")
             .flex_1()
@@ -1659,9 +1664,11 @@ impl Render for EditorView {
                     .drag(cx)
                     .width
                     .unwrap_or(320)
-                    .min((content_w * 0.6) as u32)
+                    .min((content_w * 0.92) as u32)
                     .max(120) as f32;
-                let left_pad = f32::from(ev.bounds.left()) + 76.0;
+                let col_left = f32::from(ev.bounds.left())
+                    + ((f32::from(ev.bounds.size.width) - col_w).max(0.0) * 0.5);
+                let left_pad = col_left + 76.0;
                 let free = (content_w - d_w).max(1.0);
                 let card_left = f32::from(ev.event.position.x) - left_pad - d_w * 0.5;
                 let pct = ((card_left / free) * 100.0).clamp(0.0, 100.0).round() as u8;
@@ -1702,21 +1709,52 @@ impl Render for EditorView {
                 });
             });
 
+        let ed_measure = ed.clone();
         let mut flow = div()
             .id("editorial-column")
+            .relative()
             .w_full()
             .max_w(px(EDITORIAL_MAX_WIDTH))
             .mx_auto()
             .flex()
-            .flex_col();
+            .flex_col()
+            .child(
+                canvas(
+                    move |_bounds, _window, _cx| {},
+                    move |bounds, _, _window, cx| {
+                        let measured = f32::from(bounds.size.width);
+                        if measured > 10.0 {
+                            let changed = ed_measure.update(cx, |this, _| {
+                                let prev = this.last_flow_width.unwrap_or(0.0);
+                                if (measured - prev).abs() > 1.0 {
+                                    this.last_flow_width = Some(measured);
+                                    true
+                                } else {
+                                    false
+                                }
+                            });
+                            if changed {
+                                let ed_ref = ed_measure.clone();
+                                cx.spawn(async move |cx| {
+                                    ed_ref.update(cx, |_, cx| cx.notify());
+                                })
+                                .detach();
+                            }
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            );
 
         flow = flow.child(memory_drop_bar(("drop-top", 0), 0, ed.clone(), &theme));
 
         let mut b_idx = 0usize;
+        let mut resume_line_idx = 0usize;
         while b_idx < blocks.len() {
             match blocks[b_idx].clone() {
                 DocBlock::Text { lines, .. } => {
-                    for line in lines {
+                    for line in lines.into_iter().skip(resume_line_idx) {
                         let row = line.raw_line_index;
                         if let Some(tbl) = tables.iter().find(|t| {
                             row >= t.start_line
@@ -1802,6 +1840,7 @@ impl Render for EditorView {
                             ed.clone(),
                         ));
                     }
+                    resume_line_idx = 0;
                     b_idx += 1;
                 }
                 DocBlock::Image {
@@ -1814,6 +1853,7 @@ impl Render for EditorView {
                     x_percent,
                     wrap,
                 } => {
+                    resume_line_idx = 0;
                     let disk_path = resolve_markdown_asset_path(
                         &src,
                         note_path.as_deref(),
@@ -1838,31 +1878,40 @@ impl Render for EditorView {
                             .max(120) as f32;
                         let free = (content_w - display_w).max(0.0);
                         let img_left = free * f32::from(x_percent.min(100)) / 100.0;
+                        // 18px gutter covers 14px visual margin + card/callout borders so text never touches the card.
                         let regions =
-                            square_wrap_regions_min(content_w, display_w, x_percent, 14.0, 140.0);
+                            square_wrap_regions_min(content_w, display_w, x_percent, 18.0, 140.0);
                         let media_h = match eff_height {
                             Some(h) => (h as f32).clamp(80.0, MEMORY_MAX_HEIGHT),
+                            None if disk_path.is_none() => 90.0,
                             None => nat_dims
                                 .map(|(nw, nh)| display_w * (nh as f32 / nw.max(1) as f32))
                                 .unwrap_or(display_w * 0.72)
                                 .min(460.0),
                         };
-                        let est_img_h = media_h + 12.0;
+                        let est_img_h = media_h + 14.0;
 
                         let mut group = div().relative().w_full().flex().flex_col();
                         let mut text_height = 0.0f32;
                         let mut rem_wrap_h = est_img_h;
                         let mut next_idx = b_idx + 1;
+                        let mut next_resume_line = 0usize;
                         let mut last_wrapped_end = raw_range.end;
 
-                        while !regions.is_empty() && next_idx < blocks.len() && rem_wrap_h > 0.0 {
+                        'wrap_blocks: while !regions.is_empty()
+                            && next_idx < blocks.len()
+                            && rem_wrap_h > 0.0
+                        {
                             let DocBlock::Text { lines, .. } = blocks[next_idx].clone() else {
                                 break;
                             };
-                            for line in lines {
-                                last_wrapped_end = line.raw_range.end;
+                            let total_lines = lines.len();
+                            for (li, line) in lines.into_iter().enumerate() {
                                 let row = line.raw_line_index;
-                                let wrap_lines_count = (rem_wrap_h / line_h).ceil().max(0.0) as usize;
+                                if should_break_square_wrap_for_line(row, &tables, &code_blocks) {
+                                    next_resume_line = li;
+                                    break 'wrap_blocks;
+                                }
                                 let line_max_sz = line
                                     .runs
                                     .iter()
@@ -1872,6 +1921,9 @@ impl Render for EditorView {
                                         f32::max,
                                     );
                                 let this_line_h = line_h.max(line_max_sz * 1.5);
+                                let wrap_lines_count =
+                                    square_wrap_lines_for_height(rem_wrap_h, this_line_h);
+                                last_wrapped_end = line.raw_range.end;
                                 let visual = wrap_line_for_display_schedule(
                                     window,
                                     &line,
@@ -1898,8 +1950,14 @@ impl Render for EditorView {
                                     &theme,
                                     ed.clone(),
                                 ));
+
+                                if rem_wrap_h <= 0.0 && li + 1 < total_lines {
+                                    next_resume_line = li + 1;
+                                    break 'wrap_blocks;
+                                }
                             }
                             next_idx += 1;
+                            next_resume_line = 0;
                         }
                         if est_img_h > text_height {
                             group = group.child(div().w_full().h(px(est_img_h - text_height)));
@@ -1949,6 +2007,7 @@ impl Render for EditorView {
                                 &theme,
                             ));
                         b_idx = next_idx;
+                        resume_line_idx = next_resume_line;
                         continue;
                     }
 
@@ -2036,6 +2095,34 @@ struct WrapSpec {
     wrap_regions: Vec<LineRegion>,
     full_regions: Vec<LineRegion>,
     content_width: f32,
+}
+
+fn effective_editor_content_width(measured_flow_width: Option<f32>, viewport_width: f32) -> f32 {
+    let raw_col = measured_flow_width
+        .map(|w| w.min(EDITORIAL_MAX_WIDTH))
+        .unwrap_or_else(|| (viewport_width - 516.0).min(EDITORIAL_MAX_WIDTH));
+    (raw_col - 100.0).clamp(200.0, EDITORIAL_MAX_WIDTH - 100.0)
+}
+
+fn square_wrap_lines_for_height(rem_wrap_h: f32, line_height: f32) -> usize {
+    if rem_wrap_h <= 0.0 {
+        0
+    } else {
+        (rem_wrap_h / line_height.max(1.0)).ceil().max(1.0) as usize
+    }
+}
+
+fn should_break_square_wrap_for_line(
+    row: usize,
+    tables: &[MarkdownTableBlock],
+    code_blocks: &[FencedCodeBlock],
+) -> bool {
+    tables
+        .iter()
+        .any(|t| row >= t.start_line && row <= t.end_line)
+        || code_blocks
+            .iter()
+            .any(|c| row >= c.start_line && row <= c.end_line)
 }
 
 fn measure_run_text(
@@ -3253,5 +3340,27 @@ mod tests {
         // Losing focus hides the caret immediately.
         assert!(!blink.set_focused(false, t0 + Duration::from_millis(1500)));
         assert!(!blink.is_visible());
+    }
+
+    #[test]
+    fn square_wrap_planner_uses_measured_width_actual_line_height_and_breaks_before_tables_or_code() {
+        // Measured container width overrides hardcoded viewport assumptions.
+        assert_eq!(effective_editor_content_width(Some(684.0), 1200.0), 584.0);
+        assert_eq!(effective_editor_content_width(Some(420.0), 1200.0), 320.0);
+        assert_eq!(
+            effective_editor_content_width(Some(950.0), 1400.0),
+            EDITORIAL_MAX_WIDTH - 100.0
+        );
+
+        // Wrap line count uses actual line height (e.g., heading 42px), not base 24px.
+        assert_eq!(square_wrap_lines_for_height(40.0, 42.0), 1);
+        assert_eq!(square_wrap_lines_for_height(0.0, 24.0), 0);
+        assert_eq!(square_wrap_lines_for_height(50.0, 24.0), 3);
+
+        let tables = extract_markdown_tables("prose\n\n| A | B |\n|---|---|\n| 1 | 2 |\n");
+        let code_blocks = extract_fenced_code_blocks("prose\n```rust\nlet x = 1;\n```\n");
+        assert!(!should_break_square_wrap_for_line(0, &tables, &code_blocks));
+        assert!(should_break_square_wrap_for_line(2, &tables, &code_blocks));
+        assert!(should_break_square_wrap_for_line(1, &[], &code_blocks));
     }
 }

@@ -636,9 +636,10 @@ fn parse_line_runs(
 }
 
 fn flush_text_lines(blocks: &mut Vec<DocBlock>, pending: &mut Vec<RichTextLine>) {
-    while pending
-        .last()
-        .is_some_and(|l| l.raw_text.trim().is_empty())
+    // Strip at most the single automatic Markdown blank separator before an image block
+    // when preceded by non-empty content, preserving user-entered newlines.
+    if pending.iter().any(|l| !l.raw_text.trim().is_empty())
+        && pending.last().is_some_and(|l| l.raw_text.trim().is_empty())
     {
         pending.pop();
     }
@@ -2543,5 +2544,41 @@ mod tests {
         assert_eq!(body_r, " world there");
         assert_eq!(cur_r, 0);
         assert_eq!((meta_r.styles[0].s, meta_r.styles[0].e), (1, 6));
+    }
+
+    #[test]
+    fn parses_blank_lines_added_above_memory_image() {
+        // Default image attachment ("Hello\n\n![img](...)") keeps the single markdown block separator hidden.
+        let attached = "Hello\n\n![mem](assets/mem.png)";
+        let blocks = parse_rich_blocks(attached);
+        assert_eq!(blocks.len(), 2);
+        let DocBlock::Text { lines, .. } = &blocks[0] else {
+            panic!("expected leading text block");
+        };
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].raw_text, "Hello");
+
+        // Pressing Enter at end of "Hello" inserts a newline -> "Hello\n\n\n![mem](...)" with cursor at 6.
+        let after_enter = "Hello\n\n\n![mem](assets/mem.png)";
+        let blocks_after_enter = parse_rich_blocks(after_enter);
+        assert_eq!(blocks_after_enter.len(), 2);
+        let DocBlock::Text { raw_range, lines } = &blocks_after_enter[0] else {
+            panic!("expected leading text block after Enter");
+        };
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].raw_text, "Hello");
+        assert_eq!(lines[1].raw_text, "");
+        assert_eq!(lines[1].raw_range, 6..6);
+        assert_eq!(raw_range.end, 6);
+
+        // Pressing Enter above a leading image ("\n![mem](...)") exposes the new empty line at row 0.
+        let top_enter = "\n![mem](assets/mem.png)";
+        let blocks_top = parse_rich_blocks(top_enter);
+        assert_eq!(blocks_top.len(), 2);
+        let DocBlock::Text { lines, .. } = &blocks_top[0] else {
+            panic!("expected empty text block above top image");
+        };
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].raw_range, 0..0);
     }
 }

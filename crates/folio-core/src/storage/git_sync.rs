@@ -1,4 +1,5 @@
 use std::path::{Component, Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
 
 use chrono::Utc;
 use git2::{
@@ -9,6 +10,21 @@ use git2::{
 use super::assets::is_supported_image_path;
 use super::error::StorageError;
 use super::platform::normalize_with_existing_ancestor;
+
+static SSL_DIAGNOSTICS: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+pub fn set_ssl_diagnostics(summary: String) {
+    let lock = SSL_DIAGNOSTICS.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = Some(summary);
+    }
+}
+
+pub fn ssl_diagnostics() -> Option<String> {
+    SSL_DIAGNOSTICS
+        .get()
+        .and_then(|lock| lock.read().ok().and_then(|g| g.clone()))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
@@ -511,8 +527,11 @@ fn is_auth_error(err: &git2::Error) -> bool {
 
 fn map_git_auth_error(err: git2::Error, action: &str) -> StorageError {
     if err.class() == git2::ErrorClass::Ssl {
+        let diag = ssl_diagnostics()
+            .map(|d| format!(" [CA: {d}]"))
+            .unwrap_or_default();
         return StorageError::Sync(format!(
-            "GitHub SSL certificate verification failed during Git {action}: {err}"
+            "GitHub SSL certificate verification failed during Git {action}: {err}.{diag} Check device date/time and any VPN/AdGuard/TLS proxy."
         ));
     }
     let lower = err.message().to_ascii_lowercase();
@@ -1008,5 +1027,21 @@ mod tests {
         commit_and_push(&dev_a, None, "A", "a@ex.com").unwrap();
         let pull_del = pull_and_merge(&dev_b, None, "B", "b@ex.com").unwrap();
         assert!(pull_del.deleted_paths.contains(&dev_b.join("assets/photo.jpg")));
+    }
+
+    #[test]
+    fn includes_ssl_diagnostics_and_guidance_on_ssl_certificate_error() {
+        set_ssl_diagnostics("mozilla_roots=148(ok), device_cas=152(ok)".to_owned());
+        let err = git2::Error::new(
+            git2::ErrorCode::Certificate,
+            git2::ErrorClass::Ssl,
+            "the SSL certificate is invalid",
+        );
+        let mapped = map_git_auth_error(err, "fetch");
+        let msg = mapped.to_string();
+        assert!(msg.contains("GitHub SSL certificate verification failed during Git fetch"));
+        assert!(msg.contains("mozilla_roots=148(ok), device_cas=152(ok)"));
+        assert!(msg.contains("date/time"));
+        assert!(msg.contains("VPN"));
     }
 }
