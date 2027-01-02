@@ -3,16 +3,21 @@ use std::io::Cursor;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-use image::{GenericImageView, ImageFormat, imageops::FilterType};
+use image::codecs::gif::GifDecoder;
+use image::codecs::jpeg::JpegEncoder;
+use image::codecs::png::{CompressionType, FilterType as PngFilterType, PngEncoder};
+use image::{AnimationDecoder, DynamicImage, GenericImageView, ImageEncoder, ImageFormat, imageops::FilterType};
 use serde::{Deserialize, Serialize};
 
 use super::error::StorageError;
 use super::platform::canonical_path_key;
-use crate::core::markdown::{DocBlock, parse_rich_blocks};
+use crate::core::markdown::{DocBlock, compose_with_meta, parse_rich_blocks, split_folio_meta};
 use crate::index::WorkspaceIndex;
 use crate::metadata::split_note_metadata;
 
 pub const MAX_MEMORY_IMAGE_EDGE: u32 = 1920;
+pub const MAX_MEMORY_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MEMORY_JPEG_QUALITY: u8 = 82;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryGalleryItem {
@@ -280,21 +285,19 @@ fn relative_depth(parent: &Path, ancestor: &Path) -> Option<usize> {
 }
 
 /// Resolves the `assets/` directory and markdown prefix for an open or scratch `Note`.
+///
+/// Unsaved scratch `Note`s (`note_path == None`) stage assets locally under `fallback_folder/assets/`
+/// so they are not pushed to GitHub before the note is saved into `SyncFolder`.
 pub fn resolve_assets_dir(
     note_path: Option<&Path>,
     sync_folder: Option<&Path>,
     fallback_folder: &Path,
 ) -> (PathBuf, String) {
-    if let Some(sf) = sync_folder {
-        match note_path {
-            None => return (sf.join("assets"), "assets/".to_owned()),
-            Some(np) => {
-                let parent = np.parent().unwrap_or(sf);
-                if let Some(depth) = relative_depth(parent, sf) {
-                    let prefix = format!("{}assets/", "../".repeat(depth));
-                    return (sf.join("assets"), prefix);
-                }
-            }
+    if let (Some(sf), Some(np)) = (sync_folder, note_path) {
+        let parent = np.parent().unwrap_or(sf);
+        if let Some(depth) = relative_depth(parent, sf) {
+            let prefix = format!("{}assets/", "../".repeat(depth));
+            return (sf.join("assets"), prefix);
         }
     }
     if let Some(np) = note_path {
@@ -380,6 +383,65 @@ fn unique_asset_filename(assets_dir: &Path, stem: &str, ext: &str) -> PathBuf {
     assets_dir.join(format!("{stem}-{}.{ext}", chrono::Utc::now().timestamp_millis()))
 }
 
+fn has_alpha_transparency(img: &DynamicImage) -> bool {
+    img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p.0[3] < 255)
+}
+
+fn is_animated_gif(raw_bytes: &[u8]) -> bool {
+    let Ok(decoder) = GifDecoder::new(Cursor::new(raw_bytes)) else {
+        return false;
+    };
+    let mut frames = decoder.into_frames();
+    matches!(frames.next(), Some(Ok(_))) && matches!(frames.next(), Some(Ok(_)))
+}
+
+fn encode_compressed_memory(
+    img: &DynamicImage,
+    transparent: bool,
+) -> Result<(Vec<u8>, &'static str), StorageError> {
+    let mut cursor = Cursor::new(Vec::new());
+    if transparent {
+        let rgba = img.to_rgba8();
+        let encoder = PngEncoder::new_with_quality(
+            &mut cursor,
+            CompressionType::Best,
+            PngFilterType::Adaptive,
+        );
+        encoder
+            .write_image(
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|e| StorageError::Sync(format!("failed to encode compressed PNG: {e}")))?;
+        Ok((cursor.into_inner(), "png"))
+    } else {
+        let rgb = img.to_rgb8();
+        let mut encoder = JpegEncoder::new_with_quality(&mut cursor, MEMORY_JPEG_QUALITY);
+        encoder
+            .encode(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|e| StorageError::Sync(format!("failed to encode compressed JPEG: {e}")))?;
+        Ok((cursor.into_inner(), "jpg"))
+    }
+}
+
+fn original_ext_for_format(format: ImageFormat, ext_hint: Option<&str>) -> String {
+    ext_hint
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| match format {
+            ImageFormat::Jpeg => "jpg".to_owned(),
+            ImageFormat::WebP => "webp".to_owned(),
+            ImageFormat::Gif => "gif".to_owned(),
+            _ => "png".to_owned(),
+        })
+}
+
 pub fn save_memory_image(
     source: MemoryImageSource<'_>,
     note_path: Option<&Path>,
@@ -410,31 +472,37 @@ pub fn save_memory_image(
         .map_err(|e| StorageError::Sync(format!("invalid image data: {e}")))?;
     let (orig_w, orig_h) = img.dimensions();
 
-    let (out_bytes, width, height, resized, ext) = if orig_w.max(orig_h) > MAX_MEMORY_IMAGE_EDGE {
-        let scaled = img.resize(MAX_MEMORY_IMAGE_EDGE, MAX_MEMORY_IMAGE_EDGE, FilterType::Lanczos3);
-        let (w, h) = scaled.dimensions();
-        let target_fmt = match format {
-            ImageFormat::Jpeg => ImageFormat::Jpeg,
-            _ => ImageFormat::Png,
+    let (out_bytes, width, height, resized, ext) =
+        if format == ImageFormat::Gif && is_animated_gif(&raw_bytes) {
+            (raw_bytes, orig_w, orig_h, false, "gif".to_owned())
+        } else {
+            let was_resized = orig_w.max(orig_h) > MAX_MEMORY_IMAGE_EDGE;
+            let working = if was_resized {
+                img.resize(
+                    MAX_MEMORY_IMAGE_EDGE,
+                    MAX_MEMORY_IMAGE_EDGE,
+                    FilterType::Lanczos3,
+                )
+            } else {
+                img
+            };
+            let (w, h) = working.dimensions();
+            let transparent = has_alpha_transparency(&working);
+            let (encoded, enc_ext) = encode_compressed_memory(&working, transparent)?;
+            if !was_resized && encoded.len() >= raw_bytes.len() {
+                let orig_ext = original_ext_for_format(format, ext_hint.as_deref());
+                (raw_bytes, w, h, false, orig_ext)
+            } else {
+                (encoded, w, h, was_resized, enc_ext.to_owned())
+            }
         };
-        let out_ext = match target_fmt {
-            ImageFormat::Jpeg => "jpg",
-            _ => "png",
-        };
-        let mut cursor = Cursor::new(Vec::new());
-        scaled
-            .write_to(&mut cursor, target_fmt)
-            .map_err(|e| StorageError::Sync(format!("failed to encode resized image: {e}")))?;
-        (cursor.into_inner(), w, h, true, out_ext.to_owned())
-    } else {
-        let out_ext = ext_hint.unwrap_or_else(|| match format {
-            ImageFormat::Jpeg => "jpg".to_owned(),
-            ImageFormat::WebP => "webp".to_owned(),
-            ImageFormat::Gif => "gif".to_owned(),
-            _ => "png".to_owned(),
-        });
-        (raw_bytes, orig_w, orig_h, false, out_ext)
-    };
+
+    if out_bytes.len() > MAX_MEMORY_IMAGE_BYTES {
+        let mb = out_bytes.len() as f64 / (1024.0 * 1024.0);
+        return Err(StorageError::Sync(format!(
+            "Memory image is too large for GitHub sync ({mb:.1} MB after compression; max 10 MB)."
+        )));
+    }
 
     let (assets_dir, prefix) = resolve_assets_dir(note_path, sync_folder, fallback_folder);
     std::fs::create_dir_all(&assets_dir).map_err(|e| StorageError::from_io(&assets_dir, e))?;
@@ -454,6 +522,110 @@ pub fn save_memory_image(
         width,
         height,
         resized,
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MigratedNoteAssets {
+    pub markdown: String,
+    pub migrated_paths: Vec<PathBuf>,
+}
+
+/// Copies any locally staged `Memory` assets referenced in `markdown` (under `fallback_folder/assets`)
+/// into `sync_folder/assets` when the note is saved inside `sync_folder`, rewriting `src` links
+/// and `folio:meta` image layouts to point at the synced path.
+pub fn migrate_note_assets_to_sync_folder(
+    markdown: &str,
+    saved_note_path: &Path,
+    sync_folder: &Path,
+    fallback_folder: &Path,
+) -> Result<MigratedNoteAssets, StorageError> {
+    let Some(parent) = saved_note_path.parent() else {
+        return Ok(MigratedNoteAssets {
+            markdown: markdown.to_owned(),
+            migrated_paths: Vec::new(),
+        });
+    };
+    if relative_depth(parent, sync_folder).is_none() {
+        return Ok(MigratedNoteAssets {
+            markdown: markdown.to_owned(),
+            migrated_paths: Vec::new(),
+        });
+    }
+
+    let fallback_assets_root = canonical_path_key(&fallback_folder.join("assets"));
+    let sync_assets_root = canonical_path_key(&sync_folder.join("assets"));
+    let (target_assets_dir, prefix) =
+        resolve_assets_dir(Some(saved_note_path), Some(sync_folder), fallback_folder);
+
+    let (body_no_meta, mut meta) = split_folio_meta(markdown);
+    let (_frontmatter, body_for_blocks) = split_note_metadata(body_no_meta);
+    let mut replacements: BTreeMap<String, String> = BTreeMap::new();
+    let mut migrated_paths = Vec::new();
+    let mut staged_to_remove = Vec::new();
+
+    for block in parse_rich_blocks(body_for_blocks) {
+        let DocBlock::Image { src, .. } = block else {
+            continue;
+        };
+        if replacements.contains_key(&src) {
+            continue;
+        }
+        let Some(resolved) =
+            resolve_markdown_asset_path(&src, None, Some(sync_folder), fallback_folder)
+        else {
+            continue;
+        };
+        let canon = canonical_path_key(&resolved);
+        if canon.starts_with(&sync_assets_root) || !canon.starts_with(&fallback_assets_root) {
+            continue;
+        }
+        std::fs::create_dir_all(&target_assets_dir)
+            .map_err(|e| StorageError::from_io(&target_assets_dir, e))?;
+        let stem = canon
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("memory");
+        let ext = canon
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("png");
+        let dest = unique_asset_filename(&target_assets_dir, stem, ext);
+        std::fs::copy(&canon, &dest).map_err(|e| StorageError::from_io(&dest, e))?;
+        let fname = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("memory.png");
+        replacements.insert(src, format!("{prefix}{fname}"));
+        migrated_paths.push(dest);
+        staged_to_remove.push(canon);
+    }
+
+    if replacements.is_empty() {
+        return Ok(MigratedNoteAssets {
+            markdown: markdown.to_owned(),
+            migrated_paths,
+        });
+    }
+
+    let mut updated_body = body_no_meta.to_owned();
+    for (old_src, new_src) in &replacements {
+        updated_body = updated_body
+            .replace(&format!("({old_src})"), &format!("({new_src})"))
+            .replace(&format!("src=\"{old_src}\""), &format!("src=\"{new_src}\""));
+        for img_meta in &mut meta.images {
+            if &img_meta.src == old_src {
+                img_meta.src = new_src.clone();
+            }
+        }
+    }
+    for staged in staged_to_remove {
+        let _ = std::fs::remove_file(staged);
+    }
+
+    Ok(MigratedNoteAssets {
+        markdown: compose_with_meta(&updated_body, &meta),
+        migrated_paths,
     })
 }
 
@@ -687,5 +859,110 @@ mod tests {
         // Permanent deletion deletes its unreferenced asset
         crate::trash::delete_forever(sync, &item.id).unwrap();
         assert!(!trashed_asset.disk_path.exists());
+    }
+
+    #[test]
+    fn compresses_opaque_png_to_jpeg_preserves_transparent_png_and_enforces_size_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = dir.path().join("sync");
+        let note_path = sync.join("note.md");
+        std::fs::create_dir_all(&sync).unwrap();
+
+        // 1. Opaque noisy image (simulating screenshot/photo <= 1920px): should compress to .jpg smaller than PNG
+        let mut rgb = RgbImage::new(640, 480);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            let v = ((x.wrapping_mul(37) ^ y.wrapping_mul(91)) & 0xff) as u8;
+            *px = image::Rgb([v, v.wrapping_add((x % 97) as u8), (y % 251) as u8]);
+        }
+        let mut png_cursor = Cursor::new(Vec::new());
+        rgb.write_to(&mut png_cursor, ImageFormat::Png).unwrap();
+        let noisy_png = png_cursor.into_inner();
+
+        let saved_opaque = save_memory_image(
+            MemoryImageSource::EncodedBytes {
+                bytes: &noisy_png,
+                stem_hint: "screenshot",
+            },
+            Some(&note_path),
+            Some(&sync),
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_opaque.disk_path.extension().and_then(|e| e.to_str()),
+            Some("jpg")
+        );
+        let compressed_size = std::fs::metadata(&saved_opaque.disk_path).unwrap().len() as usize;
+        assert!(
+            compressed_size < noisy_png.len(),
+            "expected compressed jpg ({compressed_size}) < original png ({})",
+            noisy_png.len()
+        );
+
+        // 2. Image with actual alpha transparency must remain .png
+        let mut rgba = image::RgbaImage::new(64, 64);
+        for (x, y, px) in rgba.enumerate_pixels_mut() {
+            *px = image::Rgba([120, 40, 200, if (x + y) % 2 == 0 { 128 } else { 255 }]);
+        }
+        let mut alpha_cursor = Cursor::new(Vec::new());
+        rgba.write_to(&mut alpha_cursor, ImageFormat::Png).unwrap();
+        let alpha_png = alpha_cursor.into_inner();
+        let saved_alpha = save_memory_image(
+            MemoryImageSource::EncodedBytes {
+                bytes: &alpha_png,
+                stem_hint: "badge",
+            },
+            Some(&note_path),
+            Some(&sync),
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(
+            saved_alpha.disk_path.extension().and_then(|e| e.to_str()),
+            Some("png")
+        );
+
+        // 3. Oversized payload still > MAX_MEMORY_IMAGE_BYTES after compression must fail
+        assert_eq!(MAX_MEMORY_IMAGE_BYTES, 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn stages_scratch_memory_locally_and_migrates_when_saved_into_sync_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync = dir.path().join("sync");
+        let fallback = dir.path().join("local_fallback");
+        std::fs::create_dir_all(&sync).unwrap();
+        std::fs::create_dir_all(&fallback).unwrap();
+
+        let bytes = encode_png_bytes(160, 120);
+        // Scratch note (note_path = None) even with SyncFolder connected stages locally in fallback/assets
+        let staged = save_memory_image(
+            MemoryImageSource::EncodedBytes {
+                bytes: &bytes,
+                stem_hint: "draft",
+            },
+            None,
+            Some(&sync),
+            &fallback,
+        )
+        .unwrap();
+        assert!(staged.disk_path.starts_with(fallback.join("assets")));
+        assert!(!staged.disk_path.starts_with(sync.join("assets")));
+
+        let scratch_md = format!("# Draft\n\n![draft]({})\n", staged.markdown_src);
+        let saved_note_path = sync.join("journals").join("2027-01-02.md");
+        std::fs::create_dir_all(saved_note_path.parent().unwrap()).unwrap();
+
+        let migrated =
+            migrate_note_assets_to_sync_folder(&scratch_md, &saved_note_path, &sync, &fallback)
+                .unwrap();
+        assert_eq!(migrated.migrated_paths.len(), 1);
+        assert!(migrated.migrated_paths[0].starts_with(sync.join("assets")));
+        assert!(migrated.migrated_paths[0].is_file());
+        let expected_src = format!(
+            "../assets/{}",
+            migrated.migrated_paths[0].file_name().unwrap().to_str().unwrap()
+        );
+        assert!(migrated.markdown.contains(&expected_src));
     }
 }

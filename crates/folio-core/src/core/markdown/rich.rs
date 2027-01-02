@@ -1088,6 +1088,41 @@ pub fn live_move_right(raw: &str, offset: usize) -> usize {
     live_offset_for_index(&spans, raw.len(), next_idx)
 }
 
+/// Moves `offset` left by one word across visible characters, skipping hidden inline markup tags.
+pub fn live_move_word_left(raw: &str, offset: usize) -> usize {
+    let spans = visible_char_spans(raw);
+    let idx = live_pos_index(&spans, raw, offset);
+    if idx == 0 {
+        return 0;
+    }
+    let chars: Vec<char> = spans[..idx]
+        .iter()
+        .filter_map(|&(s, _)| raw[s..].chars().next())
+        .collect();
+    let target_idx = crate::core::buffer::prev_word_char_index(chars.into_iter());
+    if target_idx == 0 {
+        spans[0].0.min(live_snap_offset(raw, offset))
+    } else {
+        live_offset_for_index(&spans, raw.len(), target_idx)
+    }
+}
+
+/// Moves `offset` right by one word across visible characters, skipping hidden inline markup tags.
+pub fn live_move_word_right(raw: &str, offset: usize) -> usize {
+    let spans = visible_char_spans(raw);
+    let idx = live_pos_index(&spans, raw, offset);
+    if idx >= spans.len() {
+        return live_offset_for_index(&spans, raw.len(), spans.len());
+    }
+    let chars: Vec<char> = spans[idx..]
+        .iter()
+        .filter_map(|&(s, _)| raw[s..].chars().next())
+        .collect();
+    let rel = crate::core::buffer::next_word_char_index(chars.into_iter());
+    let next_idx = (idx + rel).min(spans.len());
+    live_offset_for_index(&spans, raw.len(), next_idx)
+}
+
 /// Moves `offset` to the first visible boundary on its line.
 pub fn live_line_home(raw: &str, offset: usize) -> usize {
     let snapped = live_snap_offset(raw, offset);
@@ -1145,26 +1180,21 @@ fn delete_raw_and_clean(raw: &str, range: Range<usize>) -> (String, usize) {
     strip_empty_inline_wrappers(&out, start)
 }
 
+fn live_delete_raw_range(raw: &str, range: Range<usize>) -> (String, usize) {
+    let (body, meta) = split_folio_meta(raw);
+    if !meta.styles.is_empty() || !meta.images.is_empty() || !body.contains("<span") {
+        let s = clamp_char_boundary(body, range.start.min(body.len()));
+        let e = clamp_char_boundary(body, range.end.min(body.len())).max(s);
+        return apply_text_edit_preserving_meta(raw, s..e, "", None);
+    }
+    delete_raw_and_clean(raw, range)
+}
+
 /// Deletes either the selected range or one visible character before the cursor in Live View,
 /// updating `folio:meta` offsets cleanly (and cleaning legacy empty wrapper tags).
 pub fn live_backspace(raw: &str, selection: Range<usize>) -> (String, usize) {
-    let (body, meta) = split_folio_meta(raw);
-    if !meta.styles.is_empty() || !meta.images.is_empty() || !body.contains("<span") {
-        if selection.start != selection.end {
-            let s = clamp_char_boundary(body, selection.start.min(body.len()));
-            let e = clamp_char_boundary(body, selection.end.min(body.len())).max(s);
-            return apply_text_edit_preserving_meta(raw, s..e, "", None);
-        }
-        let spans = visible_char_spans(raw);
-        let idx = live_pos_index(&spans, raw, selection.start);
-        if idx == 0 {
-            return (raw.to_owned(), live_snap_offset(raw, selection.start));
-        }
-        let (del_s, del_e) = spans[idx - 1];
-        return apply_text_edit_preserving_meta(raw, del_s..del_e, "", None);
-    }
     if selection.start != selection.end {
-        return delete_raw_and_clean(raw, selection);
+        return live_delete_raw_range(raw, selection);
     }
     let spans = visible_char_spans(raw);
     let idx = live_pos_index(&spans, raw, selection.start);
@@ -1172,29 +1202,14 @@ pub fn live_backspace(raw: &str, selection: Range<usize>) -> (String, usize) {
         return (raw.to_owned(), live_snap_offset(raw, selection.start));
     }
     let (del_s, del_e) = spans[idx - 1];
-    delete_raw_and_clean(raw, del_s..del_e)
+    live_delete_raw_range(raw, del_s..del_e)
 }
 
 /// Deletes either the selected range or one visible character after the cursor in Live View,
 /// updating `folio:meta` offsets cleanly (and cleaning legacy empty wrapper tags).
 pub fn live_delete(raw: &str, selection: Range<usize>) -> (String, usize) {
-    let (body, meta) = split_folio_meta(raw);
-    if !meta.styles.is_empty() || !meta.images.is_empty() || !body.contains("<span") {
-        if selection.start != selection.end {
-            let s = clamp_char_boundary(body, selection.start.min(body.len()));
-            let e = clamp_char_boundary(body, selection.end.min(body.len())).max(s);
-            return apply_text_edit_preserving_meta(raw, s..e, "", None);
-        }
-        let spans = visible_char_spans(raw);
-        let idx = live_pos_index(&spans, raw, selection.start);
-        if idx >= spans.len() {
-            return (raw.to_owned(), live_snap_offset(raw, selection.start));
-        }
-        let (del_s, del_e) = spans[idx];
-        return apply_text_edit_preserving_meta(raw, del_s..del_e, "", None);
-    }
     if selection.start != selection.end {
-        return delete_raw_and_clean(raw, selection);
+        return live_delete_raw_range(raw, selection);
     }
     let spans = visible_char_spans(raw);
     let idx = live_pos_index(&spans, raw, selection.start);
@@ -1202,7 +1217,54 @@ pub fn live_delete(raw: &str, selection: Range<usize>) -> (String, usize) {
         return (raw.to_owned(), live_snap_offset(raw, selection.start));
     }
     let (del_s, del_e) = spans[idx];
-    delete_raw_and_clean(raw, del_s..del_e)
+    live_delete_raw_range(raw, del_s..del_e)
+}
+
+/// Deletes either the selected range or the word before the cursor in Live View.
+pub fn live_delete_word_left(raw: &str, selection: Range<usize>) -> (String, usize) {
+    if selection.start != selection.end {
+        return live_delete_raw_range(raw, selection);
+    }
+    let spans = visible_char_spans(raw);
+    let idx = live_pos_index(&spans, raw, selection.start);
+    if idx == 0 {
+        return (raw.to_owned(), live_snap_offset(raw, selection.start));
+    }
+    let chars: Vec<char> = spans[..idx]
+        .iter()
+        .filter_map(|&(s, _)| raw[s..].chars().next())
+        .collect();
+    let target_idx = crate::core::buffer::prev_word_char_index(chars.into_iter());
+    if target_idx >= idx {
+        return (raw.to_owned(), live_snap_offset(raw, selection.start));
+    }
+    let del_s = spans[target_idx].0;
+    let del_e = spans[idx - 1].1;
+    live_delete_raw_range(raw, del_s..del_e)
+}
+
+/// Deletes either the selected range or the word after the cursor in Live View.
+pub fn live_delete_word_right(raw: &str, selection: Range<usize>) -> (String, usize) {
+    if selection.start != selection.end {
+        return live_delete_raw_range(raw, selection);
+    }
+    let spans = visible_char_spans(raw);
+    let idx = live_pos_index(&spans, raw, selection.start);
+    if idx >= spans.len() {
+        return (raw.to_owned(), live_snap_offset(raw, selection.start));
+    }
+    let chars: Vec<char> = spans[idx..]
+        .iter()
+        .filter_map(|&(s, _)| raw[s..].chars().next())
+        .collect();
+    let rel = crate::core::buffer::next_word_char_index(chars.into_iter());
+    let target_idx = (idx + rel).min(spans.len());
+    if target_idx <= idx {
+        return (raw.to_owned(), live_snap_offset(raw, selection.start));
+    }
+    let del_s = spans[idx].0;
+    let del_e = spans[target_idx - 1].1;
+    live_delete_raw_range(raw, del_s..del_e)
 }
 
 fn shift_styles_for_edit(
@@ -2444,5 +2506,42 @@ mod tests {
         typing.clear();
         assert!(typing.style.is_empty());
         let _ = typed_range;
+    }
+
+    #[test]
+    fn live_word_navigation_and_deletion_preserve_folio_meta_and_spans() {
+        let styled = apply_inline_style(
+            "hello world there",
+            6..11,
+            &InlineStylePatch {
+                bold: Some(true),
+                ..Default::default()
+            },
+        );
+        // Cursor at end of "there"
+        let end = split_folio_meta(&styled).0.len();
+        let (after_del, cur) = live_delete_word_left(&styled, end..end);
+        let (body, meta) = split_folio_meta(&after_del);
+        assert_eq!(body, "hello world ");
+        assert_eq!(cur, "hello world ".len());
+        // "world" bold style span must remain intact at 6..11
+        assert_eq!(meta.styles.len(), 1);
+        assert_eq!((meta.styles[0].s, meta.styles[0].e), (6, 11));
+
+        // Ctrl+Backspace at end of "hello world " skips trailing space and deletes "world"
+        let (after_del2, cur2) = live_delete_word_left(&after_del, cur..cur);
+        let (body2, meta2) = split_folio_meta(&after_del2);
+        assert_eq!(body2, "hello ");
+        assert_eq!(cur2, "hello ".len());
+        assert!(meta2.styles.is_empty());
+
+        // Word movement and Ctrl+Delete in Live View
+        assert_eq!(live_move_word_left(&styled, end), "hello world ".len());
+        assert_eq!(live_move_word_right(&styled, 0), "hello".len());
+        let (after_del_r, cur_r) = live_delete_word_right(&styled, 0..0);
+        let (body_r, meta_r) = split_folio_meta(&after_del_r);
+        assert_eq!(body_r, " world there");
+        assert_eq!(cur_r, 0);
+        assert_eq!((meta_r.styles[0].s, meta_r.styles[0].e), (1, 6));
     }
 }

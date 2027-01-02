@@ -8,6 +8,7 @@ use git2::{
 
 use super::assets::is_supported_image_path;
 use super::error::StorageError;
+use super::platform::normalize_with_existing_ancestor;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PushOutcome {
@@ -69,6 +70,17 @@ pub fn is_syncable_path(path: &Path) -> bool {
         Some(Component::Normal(name)) if name.to_string_lossy().eq_ignore_ascii_case("assets")
     );
     in_assets && is_supported_image_path(path)
+}
+
+/// Checks whether an on-disk `disk_path` inside `sync_folder` resolves to a syncable relative path
+/// (Markdown note, `assets/` `Memory` image, or syncable `.folio/{trash,history}` state).
+pub fn is_syncable_disk_path_in_sync_folder(sync_folder: &Path, disk_path: &Path) -> bool {
+    let base = normalize_with_existing_ancestor(sync_folder);
+    let target = normalize_with_existing_ancestor(disk_path);
+    let Ok(rel) = target.strip_prefix(&base) else {
+        return false;
+    };
+    is_syncable_path(rel)
 }
 
 fn make_callbacks<'a>(token: Option<&'a str>) -> RemoteCallbacks<'a> {
@@ -246,7 +258,7 @@ fn collect_tree_diff_paths(
             Delta::Deleted => {
                 if let Some(p) = delta.old_file().path()
                     && !is_folio_internal_path(p)
-                    && is_markdown_path(p)
+                    && is_syncable_path(p)
                 {
                     outcome.deleted_paths.push(sync_folder.join(p));
                 }
@@ -254,13 +266,13 @@ fn collect_tree_diff_paths(
             Delta::Renamed => {
                 if let Some(old_p) = delta.old_file().path()
                     && !is_folio_internal_path(old_p)
-                    && is_markdown_path(old_p)
+                    && is_syncable_path(old_p)
                 {
                     outcome.deleted_paths.push(sync_folder.join(old_p));
                 }
                 if let Some(new_p) = delta.new_file().path()
                     && !is_folio_internal_path(new_p)
-                    && is_markdown_path(new_p)
+                    && is_syncable_path(new_p)
                 {
                     outcome.updated_paths.push(sync_folder.join(new_p));
                 }
@@ -268,7 +280,7 @@ fn collect_tree_diff_paths(
             Delta::Added | Delta::Modified | Delta::Copied | Delta::Typechange => {
                 if let Some(p) = delta.new_file().path()
                     && !is_folio_internal_path(p)
-                    && is_markdown_path(p)
+                    && is_syncable_path(p)
                 {
                     outcome.updated_paths.push(sync_folder.join(p));
                 }
@@ -960,5 +972,41 @@ mod tests {
         assert!(dev_b.join(".folio/history/beta-1234/0001.json").is_file());
         assert!(dev_b.join(".folio/history/beta-1234/0001.md").is_file());
         assert!(!dev_b.join(".folio/index.json").exists());
+    }
+
+    #[test]
+    fn recognizes_absolute_sync_folder_assets_as_syncable_and_reports_pulled_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let remote_dir = dir.path().join("remote.git");
+        let remote_repo = Repository::init_bare(&remote_dir).unwrap();
+        remote_repo.set_head("refs/heads/main").unwrap();
+
+        let dev_a = dir.path().join("dev_a");
+        let dev_b = dir.path().join("dev_b");
+        link_sync_folder(&dev_a, remote_dir.to_str().unwrap(), None, "A", "a@ex.com").unwrap();
+        link_sync_folder(&dev_b, remote_dir.to_str().unwrap(), None, "B", "b@ex.com").unwrap();
+
+        fs::create_dir_all(dev_a.join("assets")).unwrap();
+        let asset_disk = dev_a.join("assets/photo.jpg");
+        fs::write(&asset_disk, [0xff, 0xd8, 0xff, 0xe0]).unwrap();
+        let stray_disk = dev_a.join("stray.png");
+        fs::write(&stray_disk, [137, 80, 78, 71]).unwrap();
+
+        assert!(is_syncable_disk_path_in_sync_folder(&dev_a, &asset_disk));
+        assert!(!is_syncable_disk_path_in_sync_folder(&dev_a, &stray_disk));
+        assert!(!is_syncable_disk_path_in_sync_folder(
+            &dev_b,
+            &asset_disk
+        ));
+
+        commit_and_push(&dev_a, None, "A", "a@ex.com").unwrap();
+        let pull = pull_and_merge(&dev_b, None, "B", "b@ex.com").unwrap();
+        assert!(pull.remote_changed);
+        assert!(pull.updated_paths.contains(&dev_b.join("assets/photo.jpg")));
+
+        fs::remove_file(&asset_disk).unwrap();
+        commit_and_push(&dev_a, None, "A", "a@ex.com").unwrap();
+        let pull_del = pull_and_merge(&dev_b, None, "B", "b@ex.com").unwrap();
+        assert!(pull_del.deleted_paths.contains(&dev_b.join("assets/photo.jpg")));
     }
 }

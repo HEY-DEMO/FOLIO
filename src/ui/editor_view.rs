@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, Element,
@@ -25,7 +26,8 @@ use crate::core::markdown::{
     RichTextLine, StyledRun, TableAlign, TokenKind, VisualLine, apply_inline_style,
     apply_text_edit_preserving_meta, clear_inline_style, compute_memory_resize,
     extract_fenced_code_blocks, extract_markdown_tables, insert_image_at, live_backspace,
-    live_delete, live_line_end, live_line_home, live_move_left, live_move_right, live_snap_offset,
+    live_delete, live_delete_word_left, live_delete_word_right, live_line_end, live_line_home,
+    live_move_left, live_move_right, live_move_word_left, live_move_word_right, live_snap_offset,
     move_image_anchor, parse_rich_blocks, remove_image_anchor, serialize_image_tag,
     split_folio_meta, square_wrap_regions_min, toggle_checklist_at_offset,
     update_image_attrs_with_height, visible_byte_range_after_edit, wrap_line_with_schedule,
@@ -180,6 +182,62 @@ enum NoteStyleKey {
     Scratch(NoteId),
 }
 
+pub const CARET_BLINK_INTERVAL: Duration = Duration::from_millis(530);
+
+#[derive(Clone, Debug)]
+struct CaretBlinkState {
+    focused: bool,
+    visible: bool,
+    last_reset: Instant,
+}
+
+impl CaretBlinkState {
+    fn new(now: Instant) -> Self {
+        Self {
+            focused: false,
+            visible: false,
+            last_reset: now,
+        }
+    }
+
+    fn set_focused(&mut self, focused: bool, now: Instant) -> bool {
+        if focused == self.focused {
+            return false;
+        }
+        self.focused = focused;
+        self.visible = focused;
+        self.last_reset = now;
+        focused
+    }
+
+    fn reset_visible(&mut self, now: Instant) {
+        self.visible = true;
+        self.last_reset = now;
+    }
+
+    fn step_or_wait(&mut self, now: Instant) -> Result<bool, Duration> {
+        if !self.focused {
+            self.visible = false;
+            return Ok(false);
+        }
+        let elapsed = now.saturating_duration_since(self.last_reset);
+        if elapsed < CARET_BLINK_INTERVAL {
+            return Err(CARET_BLINK_INTERVAL - elapsed);
+        }
+        self.visible = !self.visible;
+        self.last_reset = now;
+        Ok(self.visible)
+    }
+
+    fn is_visible(&self) -> bool {
+        self.focused && self.visible
+    }
+
+    fn is_focused(&self) -> bool {
+        self.focused
+    }
+}
+
 pub struct EditorView {
     note: Entity<Note>,
     focus_handle: FocusHandle,
@@ -203,6 +261,8 @@ pub struct EditorView {
     resize_start: Option<Point<Pixels>>,
     resize_preview: Option<(Range<usize>, u32, Option<u32>)>,
     image_dims: HashMap<PathBuf, (u32, u32)>,
+    caret_blink: CaretBlinkState,
+    blink_loop_active: bool,
     _focus_sub: Option<gpui::Subscription>,
 }
 
@@ -237,6 +297,8 @@ impl EditorView {
             resize_start: None,
             resize_preview: None,
             image_dims: HashMap::new(),
+            caret_blink: CaretBlinkState::new(Instant::now()),
+            blink_loop_active: false,
             _focus_sub: None,
         }
     }
@@ -273,6 +335,7 @@ impl EditorView {
 
     pub fn jump_to_offset(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        self.caret_blink.reset_visible(Instant::now());
         self.note.update(cx, |note, cx| {
             note.mutate_buffer(|buf| buf.move_to(offset));
             cx.notify();
@@ -281,6 +344,46 @@ impl EditorView {
             self.refresh_active_typing(cx);
         }
         cx.notify();
+    }
+
+    fn sync_caret_focus(
+        &mut self,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = Instant::now();
+        self.caret_blink.set_focused(focused, now);
+        if !focused || self.blink_loop_active {
+            return;
+        }
+        self.blink_loop_active = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut wait = CARET_BLINK_INTERVAL;
+            loop {
+                cx.background_executor().timer(wait).await;
+                let next_wait = this.update_in(cx, |this, window, cx| {
+                    if !this.focus_handle.is_focused(window) || !this.caret_blink.is_focused() {
+                        this.caret_blink.set_focused(false, Instant::now());
+                        this.blink_loop_active = false;
+                        cx.notify();
+                        return None;
+                    }
+                    match this.caret_blink.step_or_wait(Instant::now()) {
+                        Ok(_) => {
+                            cx.notify();
+                            Some(CARET_BLINK_INTERVAL)
+                        }
+                        Err(remaining) => Some(remaining.max(Duration::from_millis(10))),
+                    }
+                });
+                match next_wait {
+                    Ok(Some(d)) => wait = d,
+                    _ => break,
+                }
+            }
+        })
+        .detach();
     }
 
     fn style_key_for_note(note: &Note) -> NoteStyleKey {
@@ -556,6 +659,7 @@ impl EditorView {
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut crate::core::buffer::TextBuffer),
     ) {
+        self.caret_blink.reset_visible(Instant::now());
         self.note.update(cx, |note, cx| {
             note.mutate_buffer(f);
             cx.notify();
@@ -650,6 +754,7 @@ impl EditorView {
         let prev_sel = self.note.read(cx).buffer().selection().range();
         self.is_selecting = true;
         window.focus(&self.focus_handle, cx);
+        self.caret_blink.reset_visible(Instant::now());
         window.request_virtual_keyboard();
         let raw_hit = self.byte_offset_for_mouse(ev.position, cx);
         let offset = if self.raw_mode {
@@ -813,6 +918,56 @@ impl EditorView {
         }
         self.mutate_note(window, cx, |buf| {
             buf.delete();
+        });
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn on_delete_word_left(
+        &mut self,
+        _: &DeleteWordLeft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.raw_mode {
+            let (raw, sel) = {
+                let buf = self.note.read(cx).buffer();
+                (buf.text(), buf.selection().range())
+            };
+            let (updated, new_cursor) = live_delete_word_left(&raw, sel);
+            if updated != raw {
+                self.replace_whole_text(&updated, Some(new_cursor), window, cx);
+            } else {
+                self.mutate_note(window, cx, |buf| buf.move_to(new_cursor));
+            }
+            return;
+        }
+        self.mutate_note(window, cx, |buf| {
+            buf.delete_word_left();
+        });
+        window.notify_text_input_changed(&self.focus_handle);
+    }
+
+    fn on_delete_word_right(
+        &mut self,
+        _: &DeleteWordRight,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.raw_mode {
+            let (raw, sel) = {
+                let buf = self.note.read(cx).buffer();
+                (buf.text(), buf.selection().range())
+            };
+            let (updated, new_cursor) = live_delete_word_right(&raw, sel);
+            if updated != raw {
+                self.replace_whole_text(&updated, Some(new_cursor), window, cx);
+            } else {
+                self.mutate_note(window, cx, |buf| buf.move_to(new_cursor));
+            }
+            return;
+        }
+        self.mutate_note(window, cx, |buf| {
+            buf.delete_word_right();
         });
         window.notify_text_input_changed(&self.focus_handle);
     }
@@ -1173,6 +1328,8 @@ impl StyleDropExt for gpui::StyleRefinement {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_focused = self.focus_handle.is_focused(window);
+        self.sync_caret_focus(is_focused, window, cx);
         self.line_layouts.clear();
         self.line_bounds.clear();
         self.rich_geom.clear();
@@ -1213,6 +1370,8 @@ impl Render for EditorView {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
+            .on_action(cx.listener(Self::on_delete_word_left))
+            .on_action(cx.listener(Self::on_delete_word_right))
             .on_action(cx.listener(Self::on_newline))
             .on_action(cx.listener(Self::on_tab))
             .on_action(cx.listener(Self::on_undo))
@@ -1248,6 +1407,28 @@ impl Render for EditorView {
                     let next = {
                         let buf = this.note.read(cx).buffer();
                         live_move_right(&buf.text(), buf.cursor_offset())
+                    };
+                    this.mutate_note(window, cx, |buf| buf.move_to(next));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveWordLeft, window, cx| {
+                if this.raw_mode {
+                    this.mutate_note(window, cx, |buf| buf.move_word_left(false));
+                } else {
+                    let next = {
+                        let buf = this.note.read(cx).buffer();
+                        live_move_word_left(&buf.text(), buf.cursor_offset())
+                    };
+                    this.mutate_note(window, cx, |buf| buf.move_to(next));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveWordRight, window, cx| {
+                if this.raw_mode {
+                    this.mutate_note(window, cx, |buf| buf.move_word_right(false));
+                } else {
+                    let next = {
+                        let buf = this.note.read(cx).buffer();
+                        live_move_word_right(&buf.text(), buf.cursor_offset())
                     };
                     this.mutate_note(window, cx, |buf| buf.move_to(next));
                 }
@@ -1295,6 +1476,36 @@ impl Render for EditorView {
                         let buf = this.note.read(cx).buffer();
                         let anchor = buf.selection().anchor;
                         let head = live_move_right(&buf.text(), buf.cursor_offset());
+                        (anchor, head)
+                    };
+                    this.mutate_note(window, cx, |buf| {
+                        buf.set_selection(Selection::new(anchor, head));
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordLeft, window, cx| {
+                if this.raw_mode {
+                    this.mutate_note(window, cx, |buf| buf.move_word_left(true));
+                } else {
+                    let (anchor, head) = {
+                        let buf = this.note.read(cx).buffer();
+                        let anchor = buf.selection().anchor;
+                        let head = live_move_word_left(&buf.text(), buf.cursor_offset());
+                        (anchor, head)
+                    };
+                    this.mutate_note(window, cx, |buf| {
+                        buf.set_selection(Selection::new(anchor, head));
+                    });
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordRight, window, cx| {
+                if this.raw_mode {
+                    this.mutate_note(window, cx, |buf| buf.move_word_right(true));
+                } else {
+                    let (anchor, head) = {
+                        let buf = this.note.read(cx).buffer();
+                        let anchor = buf.selection().anchor;
+                        let head = live_move_word_right(&buf.text(), buf.cursor_offset());
                         (anchor, head)
                     };
                     this.mutate_note(window, cx, |buf| {
@@ -2635,7 +2846,9 @@ impl Element for RichLineElement {
                     if c >= b.raw_range.start && c <= b.raw_range.end {
                         let local =
                             (c - b.raw_range.start).min(b.raw_range.end - b.raw_range.start);
-                        let cx_pos = bounds.left() + px(b.x) + b.shaped.x_for_index(local);
+                        let max_x = (bounds.right() - px(2.0)).max(bounds.left());
+                        let cx_pos = (bounds.left() + px(b.x) + b.shaped.x_for_index(local))
+                            .clamp(bounds.left(), max_x);
                         cursor_quad = Some(fill(
                             Bounds::new(
                                 point(cx_pos, vl_top + px(2.0)),
@@ -2680,9 +2893,11 @@ impl Element for RichLineElement {
             }
             if let Some((x_off, vl_idx)) = fallback_pos {
                 let top = bounds.top() + line_height * vl_idx as f32;
+                let max_x = (bounds.right() - px(2.0)).max(bounds.left());
+                let cx_pos = (bounds.left() + x_off).clamp(bounds.left(), max_x);
                 cursor_quad = Some(fill(
                     Bounds::new(
-                        point(bounds.left() + x_off, top + px(2.0)),
+                        point(cx_pos, top + px(2.0)),
                         size(px(2.0), line_height - px(4.0)),
                     ),
                     theme.accent_primary,
@@ -2746,7 +2961,8 @@ impl Element for RichLineElement {
             );
         }
 
-        if focus_handle.is_focused(window)
+        let show_caret = focus_handle.is_focused(window) && self.editor.read(cx).caret_blink.is_visible();
+        if show_caret
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
@@ -2977,7 +3193,8 @@ impl Element for EditorLineElement {
             cx,
         );
 
-        if focus_handle.is_focused(window)
+        let show_caret = focus_handle.is_focused(window) && self.editor.read(cx).caret_blink.is_visible();
+        if show_caret
             && let Some(cursor) = prepaint.cursor.take()
         {
             window.paint_quad(cursor);
@@ -2987,5 +3204,54 @@ impl Element for EditorLineElement {
             editor.line_layouts.insert(self.row, shaped);
             editor.line_bounds.insert(self.row, bounds);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn caret_blink_state_toggles_on_idle_resets_on_input_and_hides_when_unfocused() {
+        let t0 = Instant::now();
+        let mut blink = CaretBlinkState::new(t0);
+        assert!(!blink.is_visible());
+
+        // Gaining focus makes caret visible immediately and schedules a 530ms blink.
+        assert!(blink.set_focused(true, t0));
+        assert!(blink.is_visible());
+
+        // Before 530ms elapsed, polling asks to wait the remaining duration without toggling.
+        assert_eq!(
+            blink.step_or_wait(t0 + Duration::from_millis(200)),
+            Err(Duration::from_millis(330))
+        );
+        assert!(blink.is_visible());
+
+        // Typing/moving at 400ms resets the blink timer back to solid visible for another 530ms.
+        blink.reset_visible(t0 + Duration::from_millis(400));
+        assert!(blink.is_visible());
+        assert_eq!(
+            blink.step_or_wait(t0 + Duration::from_millis(700)),
+            Err(Duration::from_millis(230))
+        );
+        assert!(blink.is_visible());
+
+        // Once 530ms pass idle, caret toggles off, then back on after another 530ms.
+        assert_eq!(
+            blink.step_or_wait(t0 + Duration::from_millis(930)),
+            Ok(false)
+        );
+        assert!(!blink.is_visible());
+        assert_eq!(
+            blink.step_or_wait(t0 + Duration::from_millis(1460)),
+            Ok(true)
+        );
+        assert!(blink.is_visible());
+
+        // Losing focus hides the caret immediately.
+        assert!(!blink.set_focused(false, t0 + Duration::from_millis(1500)));
+        assert!(!blink.is_visible());
     }
 }

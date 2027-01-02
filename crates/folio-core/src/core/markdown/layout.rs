@@ -338,6 +338,23 @@ impl<'a> Layouter<'a> {
                 return;
             }
             self.advance_region_or_line();
+        } else if !space_atoms.is_empty()
+            && self.visual_lines.is_empty()
+            && self.pieces.is_empty()
+            && self.region_idx == 0
+        {
+            // Preserve leading indentation/spaces at the start of a line.
+            if self.cur_x + space_width + word_width <= self.region_end() + 0.01 {
+                self.append_atoms(space_atoms);
+                self.append_atoms(word_atoms);
+                self.region_has_content = true;
+                return;
+            }
+            if self.cur_x + space_width <= self.region_end() + 0.01 {
+                self.append_atoms(space_atoms);
+                self.region_has_content = true;
+                self.advance_region_or_line();
+            }
         }
 
         let found_in_rest = {
@@ -461,6 +478,12 @@ pub fn wrap_line_with_schedule(
         let space_atoms = pending_space.as_slice();
         layouter.place_word(word_atoms, word_width, space_atoms, space_width);
         pending_space.clear();
+    }
+
+    // Keep trailing spaces (and space-only lines) on the current visual line so the
+    // cursor visibly advances across every typed space without wrapping early.
+    if !pending_space.is_empty() {
+        layouter.append_atoms(&pending_space);
     }
 
     layouter.flush_current_line();
@@ -706,5 +729,35 @@ mod tests {
             ),
             (450, Some(300))
         );
+    }
+
+    #[test]
+    fn preserves_trailing_leading_and_space_only_lines_for_cursor_placement() {
+        let regions = [LineRegion {
+            x_start: 0.0,
+            max_width: 200.0,
+        }];
+        let mut measure = |text: &str, size: f32| text.chars().count() as f32 * size;
+
+        // Trailing spaces advance visual width without wrapping prematurely.
+        let trailing = rich_line("hi   ");
+        let vis_trailing = wrap_line_with_regions(&trailing, &regions, 10.0, &mut measure);
+        assert_eq!(vis_trailing.len(), 1);
+        assert_eq!(line_text(&trailing, &vis_trailing[0]), "hi   ");
+        assert_eq!(vis_trailing[0].width, 50.0);
+
+        // Leading spaces at the start of a line stay intact.
+        let leading = rich_line("  hi");
+        let vis_leading = wrap_line_with_regions(&leading, &regions, 10.0, &mut measure);
+        assert_eq!(vis_leading.len(), 1);
+        assert_eq!(line_text(&leading, &vis_leading[0]), "  hi");
+        assert_eq!(vis_leading[0].width, 40.0);
+
+        // Space-only lines preserve their spaces and width.
+        let spaces_only = rich_line("   ");
+        let vis_spaces = wrap_line_with_regions(&spaces_only, &regions, 10.0, &mut measure);
+        assert_eq!(vis_spaces.len(), 1);
+        assert_eq!(line_text(&spaces_only, &vis_spaces[0]), "   ");
+        assert_eq!(vis_spaces[0].width, 30.0);
     }
 }

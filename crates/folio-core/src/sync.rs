@@ -14,7 +14,9 @@ use crate::storage::git_sync::{
     PullOutcome, PushOutcome, commit_and_push, has_pending_sync, link_sync_folder, pull_and_merge,
 };
 use crate::storage::github_api::{GitHubClient, RepoSummary, UreqGitHubClient};
-use crate::storage::platform::{canonical_path_key, default_line_ending};
+use crate::storage::platform::{
+    canonical_path_key, default_line_ending, normalize_with_existing_ancestor,
+};
 
 pub const PERIODIC_SYNC_INTERVAL: Duration = Duration::from_secs(60);
 pub const OFFLINE_RETRY_INTERVAL: Duration = Duration::from_secs(20);
@@ -52,25 +54,6 @@ pub struct SyncCycleReport {
     pub pull: PullOutcome,
     pub push: PushOutcome,
     pub status: SyncStatus,
-}
-
-fn normalize_with_existing_ancestor(path: &Path) -> PathBuf {
-    let mut suffix = Vec::new();
-    let mut cur = Some(path);
-    while let Some(p) = cur {
-        if p.exists() {
-            let mut base = canonical_path_key(p);
-            for part in suffix.into_iter().rev() {
-                base.push(part);
-            }
-            return base;
-        }
-        if let Some(name) = p.file_name() {
-            suffix.push(name.to_os_string());
-        }
-        cur = p.parent();
-    }
-    path.to_path_buf()
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

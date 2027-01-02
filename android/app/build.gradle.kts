@@ -1,7 +1,22 @@
+import org.gradle.api.GradleException
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+fun semverToVersionCode(version: String): Int {
+    val core = version.trim().removePrefix("v").substringBefore('-').substringBefore('+')
+    val parts = core.split('.')
+    require(parts.size == 3) { "Expected semver major.minor.patch for versionCode, got '$version'" }
+    val major = parts[0].toInt()
+    val minor = parts[1].toInt()
+    val patch = parts[2].toInt()
+    require(major >= 0 && minor in 0..999 && patch in 0..999) {
+        "Semver components out of range for deterministic versionCode: '$version'"
+    }
+    return major * 1_000_000 + minor * 1_000 + patch
 }
 
 android {
@@ -16,33 +31,52 @@ android {
             .takeIf { it.isFile }
             ?.readText()
             ?.let { Regex("""\[package\][\s\S]*?\nversion\s*=\s*"([^"]+)"""").find(it)?.groupValues?.get(1) }
-        versionCode = project.findProperty("folioVersionCode")?.toString()?.toIntOrNull() ?: 1
-        versionName = project.findProperty("folioVersionName")?.toString() ?: cargoVersion ?: "2.0.0"
+        val resolvedVersionName = project.findProperty("folioVersionName")
+            ?.toString()
+            ?.takeIf { it.isNotBlank() }
+            ?: cargoVersion
+            ?: "2.0.0"
+        versionCode = project.findProperty("folioVersionCode")?.toString()?.toIntOrNull()
+            ?: semverToVersionCode(resolvedVersionName)
+        versionName = resolvedVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val keystorePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+    val keyAliasEnv = System.getenv("ANDROID_KEY_ALIAS")
+    val keyPasswordEnv = System.getenv("ANDROID_KEY_PASSWORD")
+    val hasReleaseSigning = !keystorePath.isNullOrBlank()
+        && file(keystorePath).isFile
+        && !keystorePassword.isNullOrBlank()
+        && !keyAliasEnv.isNullOrBlank()
+        && !keyPasswordEnv.isNullOrBlank()
+
     signingConfigs {
-        if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
+        if (hasReleaseSigning) {
             create("release") {
-                storeFile = file(keystorePath)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = keyAliasEnv
+                keyPassword = keyPasswordEnv
             }
         }
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
 
@@ -55,11 +89,29 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val needsReleaseSigning = allTasks.any { task ->
+        task.project == project && (
+            task.name == "assembleRelease" ||
+                task.name == "bundleRelease" ||
+                task.name == "packageRelease" ||
+                task.name == "packageReleaseUniversalApk"
+            )
+    }
+    if (needsReleaseSigning && android.signingConfigs.findByName("release") == null) {
+        throw GradleException(
+            "Android release signing is not configured. Set ANDROID_KEYSTORE_PATH, " +
+                "ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD."
+        )
     }
 }
 

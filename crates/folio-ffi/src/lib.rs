@@ -25,8 +25,9 @@ use folio_core::export::{
     export_notes_zip as core_export_notes_zip,
 };
 use folio_core::storage::assets::{
-    MemoryImageSource, delete_unreferenced_assets_for_markdowns, resolve_markdown_asset_path,
-    save_memory_image, scan_memory_gallery,
+    MemoryImageSource, delete_unreferenced_assets_for_markdowns,
+    migrate_note_assets_to_sync_folder, resolve_markdown_asset_path, save_memory_image,
+    scan_memory_gallery,
 };
 use folio_core::history::{
     DiffLineKind, HISTORY_RETENTION_DAYS, diff_revisions, list_revisions,
@@ -1863,7 +1864,13 @@ impl FolioEngine {
                 path: path_to_string(&target),
             });
         }
-        let mtime = write_note(&target, &contents, None, true)?;
+        let migrated = migrate_note_assets_to_sync_folder(
+            &contents,
+            &target,
+            &base,
+            &self.app_data_dir,
+        )?;
+        let mtime = write_note(&target, &migrated.markdown, None, true)?;
         let canon = canonical_path_key(&target);
         Ok(FolioWriteResult {
             path: path_to_string(&canon),
@@ -2135,7 +2142,16 @@ impl FolioEngine {
     ) -> Result<u32, FolioFfiError> {
         let base = self.current_sync_folder()?;
         let path_opt = note_path.map(PathBuf::from);
-        let removed = delete_unreferenced_assets_for_markdowns(&base, &[(raw_text, path_opt)]);
+        let mut removed = delete_unreferenced_assets_for_markdowns(
+            &base,
+            &[(raw_text.clone(), path_opt.clone())],
+        );
+        if path_opt.is_none() {
+            removed += delete_unreferenced_assets_for_markdowns(
+                &self.app_data_dir,
+                &[(raw_text, None)],
+            );
+        }
         Ok(removed as u32)
     }
 
@@ -3486,7 +3502,7 @@ mod tests {
         assert_eq!(saved.height, 300);
         assert!(!saved.resized);
         assert!(std::path::Path::new(&saved.disk_path).starts_with(
-            dir.path().join("sync_repo").join("assets")
+            dir.path().join("assets")
         ));
         assert!(saved.markdown_src.starts_with("assets/"));
         assert!(std::path::Path::new(&saved.disk_path).is_file());
